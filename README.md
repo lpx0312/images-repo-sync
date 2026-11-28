@@ -186,7 +186,7 @@ irs charts uploads --status failed               # 上传记录;任意命令可�
 - **镜像搬运**：skopeo（按任务架构选择 `--override-arch` 或 `copy --all`；默认加 `--preserve-digests`，目标为华为云 SWR 时不加）
 - **打包**：多阶段 Dockerfile（node 构建前端 → go 编译 → alpine 运行），单二进制（前端 `go:embed`）
 
-> 构建源由 `ZONE` 参数切换:默认 `global`(registry.npmjs.org / proxy.golang.org / dl-cdn.alpinelinux.org 等公共源,任何环境含 GitHub Actions 可直接构建);内网机器请加 `--build-arg ZONE=cn`(走内网 Nexus `http://192.168.0.12` 的 npm/go 代理与基础镜像内置 apk 源;`make build` 已默认 `ZONE=cn`)。也可用 `--build-arg NPM_REGISTRY=... / GOPROXY=... / GOSUMDB=...` 单独覆盖(对 global 模式生效)。
+> 构建源由 `ZONE` 参数切换:默认 `global`(registry.npmjs.org / proxy.golang.org / dl-cdn.alpinelinux.org 等公共源,任何环境含 GitHub Actions 可直接构建);内网机器请加 `--build-arg ZONE=cn`(走内网 Nexus `http://内网 Nexus` 的 npm/go 代理与基础镜像内置 apk 源;`make build` 已默认 `ZONE=cn`)。也可用 `--build-arg NPM_REGISTRY=... / GOPROXY=... / GOSUMDB=...` 单独覆盖(对 global 模式生效)。
 
 ## 多架构构建
 

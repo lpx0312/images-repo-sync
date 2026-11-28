@@ -15,7 +15,7 @@
 FROM --platform=$BUILDPLATFORM registry.cn-hangzhou.aliyuncs.com/lpx03/node:20.11.1-bookworm AS web
 ARG ZONE=global
 ARG NPM_REGISTRY=https://registry.npmjs.org
-ARG CN_NPM_REGISTRY=http://192.168.0.12/repository/npm-group/
+ARG CN_NPM_REGISTRY=https://registry.npmmirror.com/
 WORKDIR /web
 RUN case "${ZONE}" in \
       cn) npm config set registry "${CN_NPM_REGISTRY}" ;; \
@@ -38,7 +38,7 @@ FROM --platform=$BUILDPLATFORM registry.cn-hangzhou.aliyuncs.com/lpx03/golang:1.
 ARG ZONE=global
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG GOSUMDB=sum.golang.org
-ARG CN_GOPROXY=http://192.168.0.12/repository/go-group/
+ARG CN_GOPROXY=https://goproxy.cn
 # TARGETARCH 由 buildx 自动注入(build 时为 amd64 / arm64)。
 ARG TARGETARCH
 WORKDIR /src

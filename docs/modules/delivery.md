@@ -10,7 +10,7 @@
 - **阶段 2 go**:`golang:1.23.12-bookworm`(注释明确规避 Go 1.26 并发编译 SIGSEGV 工具链 bug),`go mod download` 后把阶段 1 产物覆盖 `web/dist` 占位目录,`CGO_ENABLED=0 GOARCH=$TARGETARCH` 交叉编译纯静态二进制(modernc 纯 Go sqlite,免 CGO)。
 - **阶段 3 runtime**:`alpine:3.21.5-cn` + `skopeo/ca-certificates/tzdata`,`VOLUME /data`,`ENV PORT/DB_PATH/TZ`,敏感配置(JWT_SECRET 等)留给运行时注入,镜像内不固化。
 
-**ZONE 单参数切换源**(三处 `case` 分支):默认 `ZONE=global` 用公共源(npmjs / proxy.golang.org / sum.golang.org / dl-cdn.alpinelinux.org),任何环境(含 GitHub runner)裸 `docker build .` 即成功;`ZONE=cn` 走内网 Nexus(192.168.0.12,npm/go 代理,GOSUMDB=off;apk 沿用基础镜像内置内网源)。`NPM_REGISTRY/GOPROXY/GOSUMDB` 可作为 global 模式默认值单独覆盖。
+**ZONE 单参数切换源**(三处 `case` 分支):默认 `ZONE=global` 用公共源(npmjs / proxy.golang.org / sum.golang.org / dl-cdn.alpinelinux.org),任何环境(含 GitHub runner)裸 `docker build .` 即成功;`ZONE=cn` 走内网 Nexus(内网 Nexus,npm/go 代理,GOSUMDB=off;apk 沿用基础镜像内置内网源)。`NPM_REGISTRY/GOPROXY/GOSUMDB` 可作为 global 模式默认值单独覆盖。
 
 ## 2. Makefile 目标
 
