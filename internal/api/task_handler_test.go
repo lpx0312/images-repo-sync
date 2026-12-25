@@ -36,7 +36,6 @@ func TestTaskCreateValidation(t *testing.T) {
 		{"模式①缺 project", map[string]any{"target_registry_ids": []uint{dst}, "mode": "flat", "refs": []string{"nginx"}}, 400, "project"},
 		{"模式②缺 project", map[string]any{"target_registry_ids": []uint{dst}, "mode": "preserve_path", "refs": []string{"nginx"}}, 400, "project"},
 		{"非法模式", map[string]any{"target_registry_ids": []uint{dst}, "mode": "mirror", "target_project": "p", "refs": []string{"nginx"}}, 400, "解析镜像"},
-		{"自动匹配源未配置", map[string]any{"target_registry_ids": []uint{dst}, "mode": "flat", "target_project": "p", "refs": []string{"gcr.io/x/y:1"}}, 400, "源镜像组"},
 	}
 	for _, c := range cases {
 		w := do(r, token, http.MethodPost, "/api/tasks", c.body)
@@ -129,6 +128,9 @@ func TestTaskCreateAutoMatchSource(t *testing.T) {
 	// 源镜像组:StripScheme 匹配(host 带 http:// 前缀也应匹配)。
 	groupReg := model.Registry{Name: "group-src", Host: "http://docker.src.example.com", Type: "generic", InSourceGroup: true}
 	db.Create(&groupReg)
+	// 仓库管理里配置了但未加入源镜像组:按 host 同样自动匹配凭证。
+	plainReg := model.Registry{Name: "plain-src", Host: "plain.example.com", Type: "generic"}
+	db.Create(&plainReg)
 	dstID := createRegistryViaAPI(t, r, token, "dst", "dst.example.com", "generic")
 
 	var out taskVO
@@ -136,31 +138,40 @@ func TestTaskCreateAutoMatchSource(t *testing.T) {
 		"target_registry_ids": []uint{dstID},
 		"mode":                "preserve_path",
 		"target_project":      "mirror",
-		"refs":                []string{"docker.src.example.com/team/app:1.0", "nginx:1.25"},
+		"refs": []string{
+			"docker.src.example.com/team/app:1.0",
+			"plain.example.com/team/app:1.0",
+			"docker.1102345.xyz/gitlab/gitlab-ce:13.10.5-ce.0", // 未配置的透明代理地址 → 匿名拉取
+			"nginx:1.25",
+		},
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("自动匹配创建失败: %d %s", w.Code, w.Body.String())
 	}
 	decode(t, w, &out)
-	if len(out.Items) != 2 {
+	if len(out.Items) != 4 {
 		t.Fatalf("items = %d", len(out.Items))
 	}
-	// 匿名 docker.io 源记录 SourceHost;匹配源记录 registry ID。
-	foundAnon, foundGroup := false, false
+	// 匹配到的源记录 registry ID;未配置的主机记录 SourceHost(匿名源)。
+	foundAnon, foundGroup, foundPlain, foundProxy := false, false, false, false
 	for _, it := range out.Items {
-		if it.SourceHost == "docker.io" {
+		switch {
+		case it.SourceHost == "docker.io" && it.SourceRegistryID == 0:
 			foundAnon = true
-		}
-		if it.SourceRegistryID == groupReg.ID {
+		case it.SourceHost == "docker.1102345.xyz" && it.SourceRegistryID == 0:
+			foundProxy = true
+		case it.SourceRegistryID == groupReg.ID:
 			foundGroup = true
+		case it.SourceRegistryID == plainReg.ID:
+			foundPlain = true
 		}
 	}
-	if !foundAnon || !foundGroup {
-		t.Errorf("源分配不对: anon=%v group=%v items=%+v", foundAnon, foundGroup, out.Items)
+	if !foundAnon || !foundGroup || !foundPlain || !foundProxy {
+		t.Errorf("源分配不对: anon=%v group=%v plain=%v proxy=%v items=%+v",
+			foundAnon, foundGroup, foundPlain, foundProxy, out.Items)
 	}
 
-	// 自动匹配且源=目标 → 报错。
-	db.Model(&model.Registry{}).Where("id = ?", dstID).Update("in_source_group", true)
+	// 自动匹配且源=目标 → 报错(未标源镜像组的目标仓库同样会被命中)。
 	w = do(r, token, http.MethodPost, "/api/tasks", map[string]any{
 		"target_registry_ids": []uint{dstID},
 		"mode":                "flat", "target_project": "p",
@@ -361,28 +372,37 @@ func TestItemEventTime(t *testing.T) {
 	}
 }
 
-// TestMatchSourceGroup 单元级验证源镜像组匹配。
-func TestMatchSourceGroup(t *testing.T) {
+// TestMatchSourceByHost 单元级验证按主机名匹配源仓库。
+func TestMatchSourceByHost(t *testing.T) {
 	_, db, _ := newAuthed(t)
 	h := NewTaskHandler(db)
-	db.Create(&model.Registry{Name: "g1", Host: "HTTPS://Up.Example.com/", Type: "generic", InSourceGroup: true})
-	db.Create(&model.Registry{Name: "g2", Host: "plain.example.com", Type: "generic", InSourceGroup: true})
-	db.Create(&model.Registry{Name: "not-in-group", Host: "other.example.com", Type: "generic"})
+	g1 := model.Registry{Name: "g1", Host: "HTTPS://Up.Example.com/", Type: "generic", InSourceGroup: true}
+	g2 := model.Registry{Name: "g2", Host: "plain.example.com", Type: "generic", InSourceGroup: true}
+	plain := model.Registry{Name: "not-in-group", Host: "other.example.com", Type: "generic"}
+	dupNoGroup := model.Registry{Name: "dup-no-group", Host: "up.example.com", Type: "generic"}
+	db.Create(&g1)
+	db.Create(&g2)
+	db.Create(&plain)
+	db.Create(&dupNoGroup)
 
-	matched, missing := h.matchSourceGroup([]string{
-		"up.example.com/a:1", // 大小写与 scheme 不敏感
-		"plain.example.com/b:1",
-		"unknown.example.com/c:1", // 无匹配 → missing
-		"nginx:1",                 // docker.io → 匿名,不算 missing
+	matched := h.matchSourceByHost([]string{
+		"up.example.com/a:1",      // 大小写与 scheme 不敏感;同 host 优先源镜像组
+		"plain.example.com/b:1",   // 源镜像组
+		"other.example.com/c:1",   // 未加入源镜像组但已配置 → 同样匹配
+		"unknown.example.com/d:1", // 未配置 → 不在 map 中(匿名拉取)
+		"nginx:1",                 // docker.io 无配置 → 匿名
 	})
-	if _, ok := matched["up.example.com"]; !ok {
-		t.Errorf("scheme/大小写匹配失败: %v", matched)
+	if matched["up.example.com"] != g1.ID {
+		t.Errorf("同 host 应优先源镜像组仓库: got %d want %d (%v)", matched["up.example.com"], g1.ID, matched)
 	}
-	if _, ok := matched["plain.example.com"]; !ok {
+	if matched["plain.example.com"] != g2.ID {
 		t.Errorf("裸 host 匹配失败: %v", matched)
 	}
-	if len(missing) != 1 || missing[0] != "unknown.example.com" {
-		t.Errorf("missing = %v", missing)
+	if matched["other.example.com"] != plain.ID {
+		t.Errorf("已配置的非源镜像组仓库应匹配: %v", matched)
+	}
+	if _, ok := matched["unknown.example.com"]; ok {
+		t.Errorf("未配置主机不应匹配: %v", matched)
 	}
 }
 

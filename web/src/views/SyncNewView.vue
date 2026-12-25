@@ -34,9 +34,9 @@
           </el-form-item>
           <el-form-item v-else label="源仓库">
             <el-alert type="info" :closable="false" class="auto-source-tip">
-              <template #title>自动匹配:按镜像地址的主机名匹配「源镜像组」仓库凭证</template>
-              粘贴的镜像地址带哪个仓库的主机名,就用哪个仓库(需在「仓库管理」开启「加入源镜像组」)。
-              不带主机名的镜像(如 nginx:1.25)视为 docker.io:有配置则用配置,无配置时匿名拉取公开镜像。
+              <template #title>自动匹配:按镜像地址的主机名匹配「仓库管理」里的仓库凭证</template>
+              粘贴的镜像地址带哪个仓库的主机名,就在「仓库管理」里按地址找凭证(配了就用,同主机多条时优先「加入源镜像组」的仓库)。
+              没配置的主机名(如公开镜像、透明代理地址)直接匿名拉取,无需在仓库管理里添加。
             </el-alert>
           </el-form-item>
         </el-form>

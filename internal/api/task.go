@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +27,7 @@ func NewTaskHandler(db *gorm.DB) *TaskHandler { return &TaskHandler{DB: db} }
 // createTaskRequest 创建任务的请求体。
 //
 // SourceRegistryID 为 0 表示「自动匹配源」:按每条镜像地址的主机名到
-// 「源镜像组」(InSourceGroup=true 的仓库)里匹配凭证;docker.io 无匹配时匿名拉取。
+// 「仓库管理」里匹配凭证(同主机多条时优先源镜像组);没配置的主机匿名拉取。
 // 浏览目录模式必须显式指定 SourceRegistryID。
 // TargetRegistryIDs 支持多目标(1..10),所有目标共用模式/project/架构。
 type createTaskRequest struct {
@@ -146,11 +145,7 @@ func (h *TaskHandler) Create(c *gin.Context) {
 			refSources[ref] = refSource{sourceID: req.SourceRegistryID}
 		}
 	} else {
-		srcMap, missing := h.matchSourceGroup(uniqueRefs)
-		if len(missing) > 0 {
-			badReq(c, "以下镜像仓库未加入源镜像组,请在「仓库管理」中开启: "+strings.Join(missing, "、"))
-			return
-		}
+		srcMap := h.matchSourceByHost(uniqueRefs)
 		for _, ref := range uniqueRefs {
 			host, _ := skopeo.ParseSource(ref)
 			rs := refSource{}
@@ -161,7 +156,7 @@ func (h *TaskHandler) Create(c *gin.Context) {
 				}
 				rs.sourceID = id
 			} else {
-				// 匹配不到且是 docker.io → 匿名拉取公开镜像。
+				// 仓库管理里没有该主机名的配置 → 匿名拉取(公开镜像、透明代理等无需凭证的场景)。
 				rs.host = host
 			}
 			refSources[ref] = rs
@@ -248,32 +243,33 @@ func (h *TaskHandler) defaultArch() string {
 	return skopeo.ArchAMD64
 }
 
-// matchSourceGroup 提取 refs 中出现的主机名,与「源镜像组」仓库按 host 匹配。
-// 返回 host(小写)-> registryID 映射,以及没有匹配配置且不是 docker.io 的主机名列表。
+// matchSourceByHost 提取 refs 中出现的主机名,与「仓库管理」中的仓库按 host 匹配凭证。
+// 返回 host(小写)-> registryID 映射;未匹配的主机不在 map 中,由调用方按匿名源处理。
+// 同一 host 配置了多条仓库时,优先「加入源镜像组」的那条,其次取 ID 最小的。
 // 匹配键统一剥掉 http(s):// 前缀(仓库配置可能带 scheme 标识明文 HTTP)。
-func (h *TaskHandler) matchSourceGroup(refs []string) (map[string]uint, []string) {
+func (h *TaskHandler) matchSourceByHost(refs []string) map[string]uint {
 	hosts := make(map[string]bool, len(refs))
 	for _, ref := range refs {
 		if host, _ := skopeo.ParseSource(ref); host != "" {
 			hosts[strings.ToLower(host)] = true
 		}
 	}
-	var group []model.Registry
-	h.DB.Where("in_source_group = ?", true).Find(&group)
+	var regs []model.Registry
+	h.DB.Order("id ASC").Find(&regs)
 
-	matched := make(map[string]uint, len(group))
-	for i := range group {
-		matched[strings.ToLower(skopeo.StripScheme(group[i].Host))] = group[i].ID
-	}
-
-	var missing []string
-	for host := range hosts {
-		if _, ok := matched[host]; !ok && host != "docker.io" {
-			missing = append(missing, host)
+	matched := make(map[string]uint, len(hosts))
+	group := make(map[string]bool, len(hosts))
+	for i := range regs {
+		host := strings.ToLower(skopeo.StripScheme(regs[i].Host))
+		if !hosts[host] {
+			continue
+		}
+		if _, ok := matched[host]; !ok || (regs[i].InSourceGroup && !group[host]) {
+			matched[host] = regs[i].ID
+			group[host] = regs[i].InSourceGroup
 		}
 	}
-	sort.Strings(missing)
-	return matched, missing
+	return matched
 }
 
 // List GET /api/tasks?status=&page=&size=

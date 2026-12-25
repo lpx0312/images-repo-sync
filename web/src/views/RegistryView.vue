@@ -97,7 +97,7 @@
         <el-form-item label="加入源镜像组">
           <el-switch v-model="form.in_source_group" />
           <span class="form-tip" style="margin-left: 12px">
-            开启后,粘贴镜像列表创建任务时按地址主机名自动匹配该仓库的凭证
+            同一主机配置了多条仓库时,粘贴列表创建任务优先匹配开启此开关的仓库(其余仓库也按主机名自动匹配)
           </span>
         </el-form-item>
         <el-form-item label="跳过 TLS">
