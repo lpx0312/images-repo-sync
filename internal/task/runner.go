@@ -97,6 +97,11 @@ func (m *Manager) runTask(taskID uint) (retErr error) {
 	// 1. 加载任务及明细。先检查是否已被取消(用户可能在 worker 取到前点取消)。
 	var items []syncTaskItemWithRefs
 	var taskInfo taskLoader
+	// taskCounts 为明细总数与其中已成功的条数(重试场景下本轮只跑剩余 pending 明细)。
+	var taskCounts struct {
+		OK int
+		N  int
+	}
 	skipNotPending := false // 乐观锁判定:任务已非 pending(终态/已取消),应跳过执行
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Table("sync_tasks").Where("id = ?", taskID).First(&taskInfo).Error; err != nil {
@@ -106,10 +111,19 @@ func (m *Manager) runTask(taskID uint) (retErr error) {
 		if taskInfo.Status == model.TaskStatusCanceled {
 			return errAlreadyCanceled
 		}
+		// 只加载 pending 明细:手动重试只重置未成功的明细,已 success 的明细不重跑。
 		if err := tx.Table("sync_task_items").
 			Select("id, source_registry_id, target_registry_id, source_host, source_ref, target_ref").
-			Where("task_id = ?", taskID).Order("id ASC").
+			Where("task_id = ? AND status = ?", taskID, model.ItemStatusPending).Order("id ASC").
 			Scan(&items).Error; err != nil {
+			return err
+		}
+		// 重试场景下本轮执行的明细数 < 明细总数;任务 total 与 succeeded 必须按全量算,
+		// 否则页面会显示"成功 2 / 总数 2"而丢掉上一轮已成功的明细。
+		if err := tx.Table("sync_task_items").
+			Where("task_id = ?", taskID).
+			Select("COUNT(CASE WHEN status = ? THEN 1 END) AS ok, COUNT(*) AS n", model.ItemStatusSuccess).
+			Scan(&taskCounts).Error; err != nil {
 			return err
 		}
 		now := time.Now()
@@ -119,7 +133,7 @@ func (m *Manager) runTask(taskID uint) (retErr error) {
 		res := tx.Table("sync_tasks").Where("id = ? AND status = ?", taskID, model.TaskStatusPending).Updates(map[string]any{
 			"status":     model.TaskStatusRunning,
 			"started_at": now,
-			"total":      len(items),
+			"total":      taskCounts.N,
 		})
 		if res.Error != nil {
 			return res.Error
@@ -220,7 +234,8 @@ func (m *Manager) runTask(taskID uint) (retErr error) {
 	})
 
 	// 6. 按目标分组串行执行:同一时刻只推一个目标,该目标的全部镜像完成后进入下一目标。
-	succeeded, failed, skipped := 0, 0, 0
+	// succeeded 以上一轮已成功的明细为基数(重试场景),本轮新增的成功在其上累加。
+	succeeded, failed, skipped := taskCounts.OK, 0, 0
 	byTarget := make(map[uint][]syncTaskItemWithRefs)
 	var targetOrder []uint
 	for _, it := range items {

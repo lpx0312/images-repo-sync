@@ -8,9 +8,11 @@
           <el-tag :type="statusType(task.status)">{{ statusLabel(task.status) }}</el-tag>
           <el-tag type="info">{{ archLabel(task.arch) }}</el-tag>
           <el-tag size="small">{{ modeLabel(task.mode) }}</el-tag>
+          <el-tag v-if="task.retry_count" size="small" type="warning">已重试 {{ task.retry_count }} 次</el-tag>
         </div>
         <div class="section-actions">
           <el-button v-if="canCancel" type="danger" plain @click="onCancel">取消任务</el-button>
+          <el-button v-if="canRetry" type="primary" plain :loading="retrying" @click="onRetry">重试</el-button>
           <el-button :icon="Refresh" @click="reload">刷新</el-button>
         </div>
       </div>
@@ -110,7 +112,7 @@ if (!Number.isInteger(taskId) || taskId <= 0) {
 }
 
 const task = reactive({
-  id: taskId, status: 'pending', total: 0, succeeded: 0, failed: 0, skipped: 0,
+  id: taskId, status: 'pending', total: 0, succeeded: 0, failed: 0, skipped: 0, retry_count: 0,
   mode: '', arch: '', target_project: '', started_at: null, finished_at: null,
 })
 const items = ref([])
@@ -132,6 +134,9 @@ const progressStatus = computed(() => {
   return ''
 })
 const canCancel = computed(() => task.status === 'running' || task.status === 'pending')
+// 失败/已取消的任务可手动重试:只重新执行未成功的明细,已成功的保持不动。
+const canRetry = computed(() => task.status === 'failed' || task.status === 'canceled')
+const retrying = ref(false)
 
 // 明细按目标仓库分组(多目标任务一组一个目标;单目标任务也只有一组)。
 // target_registry_id 为 0 的旧数据回退任务级 target_registry_id。
@@ -166,6 +171,7 @@ async function reload() {
   const body = res.data ?? res
   Object.assign(task, {
     status: body.status, total: body.total, succeeded: body.succeeded, failed: body.failed, skipped: body.skipped,
+    retry_count: body.retry_count || 0,
     mode: body.mode, arch: body.arch, target_project: body.target_project,
     target_registry_id: body.target_registry_id,
     started_at: body.started_at, finished_at: body.finished_at,
@@ -181,6 +187,33 @@ async function onCancel() {
   }
   await taskAPI.cancel(taskId)
   ElMessage.success('已请求取消')
+}
+
+// 手动重试:服务端把未成功的明细重置入队后,本页清掉上一轮日志、重新拉 SSE 续看进度。
+async function onRetry() {
+  const pending = (items.value || []).filter((it) => it.status !== 'success').length
+  try {
+    await ElMessageBox.confirm(`确定重试该任务吗？将重新执行 ${pending} 条未成功的镜像，已成功的不再推送。`, '提示', { type: 'warning' })
+  } catch {
+    return // 用户点了取消
+  }
+  retrying.value = true
+  try {
+    const res = await taskAPI.retry(taskId)
+    const body = res.data ?? res
+    stopStream()
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    streamRetries = 0
+    logs.value = []
+    pushLog(body?.message || '已重新入队', 'info')
+    await reload()
+    startStream()
+  } finally {
+    retrying.value = false
+  }
 }
 
 // SSE:用 fetch + ReadableStream 手动解析 text/event-stream(EventSource 不支持自定义 Authorization 头)。
@@ -264,6 +297,7 @@ function applyEvent(eventName, payload) {
         const d = payload.data
         Object.assign(task, {
           status: d.status, total: d.total, succeeded: d.succeeded, failed: d.failed, skipped: d.skipped,
+          retry_count: d.retry_count || 0,
           mode: d.mode, arch: d.arch, target_project: d.target_project,
         })
         items.value = d.items || items.value

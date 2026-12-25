@@ -33,7 +33,7 @@
 |---|---|---|
 | users | 单 admin;`pwd_changed_at` 供改密吊销旧 token | username 唯一 |
 | registries | host+凭证(密码加密存 `password_enc`);`in_source_group` 支撑自动匹配源 | name 唯一 |
-| sync_tasks | 模式/项目/架构 + 四计数 + 状态机字段;`items` 外键关联 | `(status,created_at)` 复合、source/target_registry_id 单列(`model.go:105,108`) |
+| sync_tasks | 模式/项目/架构 + 四计数 + 状态机字段;`retry_count` 手动重试次数(重试只重置未成功明细,原地入队);`items` 外键关联 | `(status,created_at)` 复合、source/target_registry_id 单列(`model.go:105,108`) |
 | sync_task_items | 每条镜像×目标展开,自带源/目标仓库 ID 与匿名源 host 快照 | task_id |
 | chart_repos / chart_uploads | chart 仓库与上传记录;上传复用 TaskStatus 常量 | status、chart_repo_id |
 | login_logs | 登录审计 | user_id/username/status/created_at(`model.go:190`) |

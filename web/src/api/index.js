@@ -26,6 +26,7 @@ export const taskAPI = {
   list: (params) => client.get('/tasks', { params }),
   get: (id) => client.get(`/tasks/${id}`),
   cancel: (id) => client.post(`/tasks/${id}/cancel`),
+  retry: (id) => client.post(`/tasks/${id}/retry`),
 }
 
 export const settingsAPI = {

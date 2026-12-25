@@ -319,3 +319,63 @@ func TestRunTaskSkipsWhenDBUnavailable(t *testing.T) {
 		t.Errorf("store.DB 不可用时应跳过并返回 nil,得到 %v", err)
 	}
 }
+
+// TestRunTaskRetryOnlyRunsPendingItems 手动重试后的任务(pending,明细里混有上一轮已
+// success 的)再次执行:只跑 pending 明细,已 success 的明细不重跑;
+// 任务 total/succeeded 按全量明细计,而不是只算本轮执行的条数。
+func TestRunTaskRetryOnlyRunsPendingItems(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	testutil.UseFakeSkopeo(t)
+
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer probeSrv.Close()
+	src := seedRegistry(t, db, "retry-src", probeSrv.URL)
+	dst := seedRegistry(t, db, "retry-dst", "dst.example.com")
+
+	past := time.Now().Add(-2 * time.Hour)
+	const seededDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	task, _ := seedTask(t, db, model.SyncTask{
+		Status: model.TaskStatusPending, Mode: "flat",
+		SourceRegistryID: src.ID, TargetRegistryID: dst.ID,
+		Total: 3, Succeeded: 1, RetryCount: 1,
+	}, 2) // 2 条 pending 明细
+
+	done := model.SyncTaskItem{
+		TaskID: task.ID, SourceRef: "src.example.com/done:1", TargetRef: "dst.example.com/proj/done:1",
+		Status: model.ItemStatusSuccess, Digest: seededDigest, StartedAt: &past, FinishedAt: &past,
+	}
+	if err := db.Create(&done).Error; err != nil {
+		t.Fatalf("seed 已成功明细失败: %v", err)
+	}
+
+	if err := Instance().runTask(task.ID); err != nil {
+		t.Fatalf("runTask 失败: %v", err)
+	}
+
+	tk := reloadTask(t, db, task.ID)
+	if tk.Status != model.TaskStatusSuccess {
+		t.Errorf("任务终态 = %s, want success", tk.Status)
+	}
+	if tk.Total != 3 || tk.Succeeded != 3 || tk.Failed != 0 || tk.Skipped != 0 {
+		t.Errorf("计数 = total %d / succeeded %d / failed %d / skipped %d, want 3/3/0/0", tk.Total, tk.Succeeded, tk.Failed, tk.Skipped)
+	}
+
+	var after model.SyncTaskItem
+	if err := db.First(&after, done.ID).Error; err != nil {
+		t.Fatalf("加载已成功明细失败: %v", err)
+	}
+	if after.Digest != seededDigest || after.FinishedAt == nil || after.FinishedAt.After(past.Add(time.Hour)) {
+		t.Errorf("已成功明细被重跑: digest=%s finished_at=%v, want digest=%s finished_at≈%v",
+			after.Digest, after.FinishedAt, seededDigest, past)
+	}
+
+	var items []model.SyncTaskItem
+	db.Where("task_id = ?", task.ID).Find(&items)
+	for _, it := range items {
+		if it.Status != model.ItemStatusSuccess {
+			t.Errorf("明细 %d 状态 = %s, want success", it.ID, it.Status)
+		}
+	}
+}

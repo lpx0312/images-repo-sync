@@ -17,6 +17,7 @@
 - 🏗️ **目标架构**：新建任务可选仅 AMD64 / 仅 ARM64 / 所有架构（默认 AMD64，可在系统设置中修改默认值）。单架构使用 `skopeo --override-arch`；所有架构使用 `skopeo copy --all`。
 - 📋 **镜像来源**：支持「粘贴列表」和「浏览目录」（列出 repo/tag 勾选）两种方式；浏览目录仅对 **Harbor** 与 **通用 Registry** 类型的源仓库开放（Harbor 走 v2 API，通用走 `_catalog`），勾选结果自动带上源仓库地址生成完整引用。
 - 📊 **实时进度**：后台任务 + SSE 实时流，日志窗口逐行刷新。
+- 🔁 **手动重试**：失败或已取消的任务一键「重试」——只重新执行未成功的镜像，已成功的不再推送；原任务原地重置并记录重试次数，仓库已被删除时提前提示。
 - ⚙️ **系统设置**：可配置新建同步任务的默认架构。
 - 💾 **落盘持久化**：SQLite 单文件挂载到 `/data`，容器重建数据不丢。
 
@@ -141,6 +142,7 @@ irs chart-repos list
 irs charts upload 1 ./mychart-0.1.0.tgz          # 上传 chart(目录会扫一层 *.tgz),默认等待结果
 irs tasks create --source 2 --target 1 --mode flat --project datacenter-test-chart \
   --arch amd64 --refs nginx:1.25 --wait          # 创建同步任务并实时跟踪
+irs tasks retry 31 --wait                       # 重试失败/已取消的任务(只重跑未成功的镜像)
 irs charts uploads --status failed               # 上传记录;任意命令可加 --json
 ```
 

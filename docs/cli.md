@@ -140,6 +140,7 @@ irs tasks create --source 2 --target 1 --mode flat \
 ```bash
 irs tasks logs 31 --follow     # 跟踪运行中的任务(Ctrl+C 只中断查看,任务继续)
 irs tasks cancel 31            # 取消排队中/运行中的任务
+irs tasks retry 31 --wait      # 重试失败/已取消的任务:只重跑未成功的镜像,并跟踪到结束
 ```
 
 ## Chart 仓库与上传(chart-repos / charts)

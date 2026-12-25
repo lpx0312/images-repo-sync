@@ -19,6 +19,7 @@ var taskCommands = []command{
 	{name: "tasks get", usage: "<id>", desc: "查看任务详情(含逐镜像明细)", run: cmdTasksGet},
 	{name: "tasks create", usage: "--source ID --target ID --mode M --refs R1[,R2...] [--wait]", desc: "创建并执行同步任务", run: cmdTasksCreate},
 	{name: "tasks cancel", usage: "<id>", desc: "取消运行中/排队中的任务", run: cmdTasksCancel},
+	{name: "tasks retry", usage: "<id> [--wait]", desc: "重试失败/已取消的任务(只重跑未成功的镜像)", run: cmdTasksRetry},
 	{name: "tasks logs", usage: "<id> [--follow]", desc: "查看任务日志;--follow 实时跟踪直到结束", run: cmdTasksLogs},
 }
 
@@ -290,6 +291,46 @@ func cmdTasksCancel(a *App, args []string) error {
 	}
 	a.Printf("已请求取消任务 #%d\n", id)
 	return nil
+}
+
+// cmdTasksRetry 重试失败/已取消的任务:服务端只重置未成功的明细并重新入队;
+// --wait 时订阅 SSE 跟踪到结束(与 tasks create --wait 一致)。
+func cmdTasksRetry(a *App, args []string) error {
+	fs := a.newFlagSet("tasks retry", "<id> [--wait]")
+	wait := fs.Bool("wait", false, "等待任务结束并实时跟踪进度")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("用法: irs tasks retry <id> [--wait]")
+	}
+	id, err := parseIDArg("<id>", fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Message string `json:"message"`
+		Task    taskVO `json:"task"`
+	}
+	c, err := a.confirmClient()
+	if err != nil {
+		return err
+	}
+	cCtx, cancel := ctx()
+	defer cancel()
+	if _, err := c.DoJSON(cCtx, "POST", fmt.Sprintf("/api/tasks/%d/retry", id), nil, &res); err != nil {
+		return err
+	}
+	if a.JSONOut {
+		_ = PrintJSON(a.Out(), res)
+	} else {
+		a.Printf("%s(任务 #%d)\n", res.Message, id)
+	}
+	if !*wait {
+		a.Printf("跟踪进度: irs tasks logs %d --follow\n", id)
+		return nil
+	}
+	return followTask(a, c, id)
 }
 
 // cmdTasksLogs 默认打印当前快照;--follow 订阅 SSE 实时跟踪。

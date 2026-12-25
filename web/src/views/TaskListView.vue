@@ -83,9 +83,18 @@
         <el-table-column label="创建时间" width="170">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="$router.push(`/tasks/${row.id}`)">详情</el-button>
+            <el-button
+              v-if="row.status === 'failed' || row.status === 'canceled'"
+              link
+              type="primary"
+              :loading="retryingId === row.id"
+              @click="onRetry(row)"
+            >
+              重试
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -110,6 +119,7 @@
 import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { Files, Loading, CircleCheck, CircleClose, Refresh, Plus } from '@element-plus/icons-vue'
 import { taskAPI } from '@/api'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
 
 const loading = ref(false)
@@ -176,6 +186,25 @@ onMounted(() => {
   }, 4000)
 })
 onUnmounted(() => clearInterval(timer))
+
+// 手动重试失败/已取消的任务:服务端只重新执行未成功的明细,入队后列表自动刷新跟进度。
+const retryingId = ref(null)
+async function onRetry(row) {
+  try {
+    await ElMessageBox.confirm(`确定重试任务 #${row.id} 吗？已成功的镜像不会再次推送。`, '提示', { type: 'warning' })
+  } catch {
+    return // 用户点了取消
+  }
+  retryingId.value = row.id
+  try {
+    const res = await taskAPI.retry(row.id)
+    const body = res.data ?? res
+    ElMessage.success(body?.message || '已重新入队')
+    await load()
+  } finally {
+    retryingId.value = null
+  }
+}
 
 function progressOf(row) {
   if (!row.total) return 0

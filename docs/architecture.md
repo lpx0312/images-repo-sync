@@ -48,7 +48,7 @@ internal/api(router.go:Gin+CORS+7个Handler注册;前端静态回退)
 
 ## 4. 核心数据模型与数据流
 
-**表**(internal/model/model.go):`users`、`registries`(type:generic/harbor/dockerhub/acr/swr,InSourceGroup 源镜像组)、`sync_tasks`、`sync_task_items`(「镜像×目标」展开,SourceHost 表匿名 docker.io)、`chart_repos`(oci/chartmuseum)、`chart_uploads`、`login_logs`、`system_settings`(default_arch)。
+**表**(internal/model/model.go):`users`、`registries`(type:generic/harbor/dockerhub/acr/swr,InSourceGroup 源镜像组)、`sync_tasks`(retry_count 记录手动重试次数)、`sync_task_items`(「镜像×目标」展开,SourceHost 表匿名 docker.io)、`chart_repos`(oci/chartmuseum)、`chart_uploads`、`login_logs`、`system_settings`(default_arch)。
 
 **同步任务全链路**:
 

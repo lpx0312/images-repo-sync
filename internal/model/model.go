@@ -91,6 +91,7 @@ type Registry struct {
 func (Registry) TableName() string { return "registries" }
 
 // SyncTask 是一次同步任务。
+// RetryCount 记录手动重试次数(失败/取消后重置未成功明细重新入队,见 TaskHandler.Retry)。
 type SyncTask struct {
 	ID               uint           `json:"id" gorm:"primaryKey"`
 	SourceRegistryID uint           `json:"source_registry_id" gorm:"not null;index"`
@@ -102,6 +103,7 @@ type SyncTask struct {
 	Succeeded        int            `json:"succeeded" gorm:"default:0"`
 	Failed           int            `json:"failed" gorm:"default:0"`
 	Skipped          int            `json:"skipped" gorm:"default:0"`
+	RetryCount       int            `json:"retry_count" gorm:"default:0"`
 	Status           string         `json:"status" gorm:"type:varchar(20);default:'pending';index:idx_sync_tasks_status_created_at,priority:1"`
 	Error            string         `json:"error" gorm:"type:text"`
 	CreatedBy        uint           `json:"created_by" gorm:"default:0"`

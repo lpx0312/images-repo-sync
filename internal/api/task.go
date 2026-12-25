@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -347,6 +348,142 @@ func (h *TaskHandler) Cancel(c *gin.Context) {
 	ok(c, gin.H{"message": "已请求取消"})
 }
 
+// 可重试的任务终态。
+var retryableTaskStatuses = []string{model.TaskStatusFailed, model.TaskStatusCanceled}
+
+// 需重置为 pending 的明细状态(未成功:失败、跳过、未执行)。
+var retryableItemStatuses = []string{model.ItemStatusFailed, model.ItemStatusSkipped, model.ItemStatusPending}
+
+// Retry 内部事务的回滚原因。
+var (
+	errTaskStateChanged = errors.New("task state changed")
+	errNothingToRetry   = errors.New("nothing to retry")
+)
+
+// Retry POST /api/tasks/:id/retry
+//
+// 手动重试失败/已取消的任务:只把未成功的明细(failed/skipped/pending)重置为 pending
+// 重新入队,已 success 的明细保持不动;任务级错误/时间清空,failed/skipped 归零,
+// retry_count+1。涉及的仓库已被删除时提前拒绝,而不是让任务跑起来再失败。
+func (h *TaskHandler) Retry(c *gin.Context) {
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var t model.SyncTask
+	if err := h.DB.First(&t, id).Error; err != nil {
+		errResp(c, 404, "任务不存在")
+		return
+	}
+	if t.Status != model.TaskStatusFailed && t.Status != model.TaskStatusCanceled {
+		badReq(c, "只有失败或已取消的任务可以重试")
+		return
+	}
+
+	var items []model.SyncTaskItem
+	h.DB.Where("task_id = ?", id).Order("id ASC").Find(&items)
+	if msg := h.checkRetryRegistries(&t, items); msg != "" {
+		badReq(c, msg)
+		return
+	}
+
+	// 条件更新锁定终态:读到 failed/canceled 与落库之间任务可能被再次重试,
+	// RowsAffected=0 说明状态已变,不能把 running/pending 的任务再重置一遍。
+	var reset int64
+	err := h.DB.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.SyncTask{}).
+			Where("id = ? AND status IN ?", id, retryableTaskStatuses).
+			Updates(map[string]any{
+				"status":      model.TaskStatusPending,
+				"error":       "",
+				"started_at":  nil,
+				"finished_at": nil,
+				"failed":      0,
+				"skipped":     0,
+				"retry_count": gorm.Expr("retry_count + 1"),
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errTaskStateChanged
+		}
+		res = tx.Model(&model.SyncTaskItem{}).
+			Where("task_id = ? AND status IN ?", id, retryableItemStatuses).
+			Updates(map[string]any{
+				"status": model.ItemStatusPending, "error": "", "digest": "",
+				"started_at": nil, "finished_at": nil,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		reset = res.RowsAffected
+		if reset == 0 {
+			return errNothingToRetry
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errTaskStateChanged):
+		badReq(c, "任务状态已变化,请刷新后重试")
+		return
+	case errors.Is(err, errNothingToRetry):
+		badReq(c, "没有需要重试的镜像")
+		return
+	case err != nil:
+		serverErr(c, "重试失败")
+		return
+	}
+
+	task.Instance().Enqueue(uint(id))
+	if err := h.DB.First(&t, id).Error; err != nil {
+		serverErr(c, "重新读取任务失败")
+		return
+	}
+	ok(c, gin.H{
+		"message": fmt.Sprintf("已重新入队,重试 %d 条镜像", reset),
+		"task":    h.buildTaskVO(&t, true),
+	})
+}
+
+// checkRetryRegistries 校验重试涉及的源/目标仓库仍然存在,返回首个问题描述(空串表示通过)。
+// 明细的仓库 ID 为 0 时回退任务级字段(旧数据);source_host 非空表示匿名源,不涉及仓库。
+func (h *TaskHandler) checkRetryRegistries(t *model.SyncTask, items []model.SyncTaskItem) string {
+	ids := map[uint]bool{}
+	for i := range items {
+		src := items[i].SourceRegistryID
+		if src == 0 && items[i].SourceHost == "" {
+			src = t.SourceRegistryID
+		}
+		dst := items[i].TargetRegistryID
+		if dst == 0 {
+			dst = t.TargetRegistryID
+		}
+		if src != 0 {
+			ids[src] = true
+		}
+		if dst != 0 {
+			ids[dst] = true
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	list := make([]uint, 0, len(ids))
+	for id := range ids {
+		list = append(list, id)
+	}
+	var found []uint
+	h.DB.Model(&model.Registry{}).Where("id IN ?", list).Pluck("id", &found)
+	seen := make(map[uint]bool, len(found))
+	for _, id := range found {
+		seen[id] = true
+	}
+	for _, id := range list {
+		if !seen[id] {
+			return fmt.Sprintf("任务涉及的仓库 #%d 已被删除,请重新创建任务", id)
+		}
+	}
+	return ""
+}
+
 // Stream GET /api/tasks/:id/stream —— SSE 实时事件流。
 //
 // 先订阅再查库:若任务恰好在「查快照」与「订阅」两步之间结束,结束事件已广播完,
@@ -487,6 +624,7 @@ func (h *TaskHandler) buildTaskVO(t *model.SyncTask, withItems bool) gin.H {
 		"succeeded":          t.Succeeded,
 		"failed":             t.Failed,
 		"skipped":            t.Skipped,
+		"retry_count":        t.RetryCount,
 		"status":             t.Status,
 		"error":              t.Error,
 		"created_at":         t.CreatedAt,
@@ -529,6 +667,7 @@ func (h *TaskHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	g.GET("", h.List)
 	g.GET("/:id", h.Get)
 	g.POST("/:id/cancel", h.Cancel)
+	g.POST("/:id/retry", h.Retry)
 	g.GET("/:id/stream", h.Stream)
 }
 
