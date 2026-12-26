@@ -55,10 +55,17 @@ RUN . /goenv.sh && go mod download
 # (skopeo copy 只有「单架构」与「全部」两种粒度,无法按白名单过滤)。纯静态二进制,同样按
 # TARGETARCH 交叉编译;go install pkg@version 独立于本模块解析依赖,不改动 go.mod,
 # 源走同一个 GOPROXY。放在 COPY . . 之前,源码变动不会让本层缓存失效。
+# 注意:交叉编译时 go install 不允许设置 GOBIN(报 "cannot install cross-compiled binaries when
+# GOBIN is set"),产物落在 $GOPATH/bin(与构建机同架构)或 $GOPATH/bin/$GOOS_$GOARCH
+# (交叉编译),这里统一归拢到 /out。
 ARG MANIFEST_TOOL_VERSION=v2.2.1
-RUN . /goenv.sh && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOBIN=/out \
+RUN . /goenv.sh && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     go install -ldflags "-X main.version=${MANIFEST_TOOL_VERSION}" \
-    github.com/estesp/manifest-tool/v2/cmd/manifest-tool@${MANIFEST_TOOL_VERSION}
+    github.com/estesp/manifest-tool/v2/cmd/manifest-tool@${MANIFEST_TOOL_VERSION} && \
+    bin="$(go env GOPATH)/bin" && mkdir -p /out && \
+    if [ -f "$bin/manifest-tool" ]; then cp "$bin/manifest-tool" /out/manifest-tool; \
+    else cp "$bin/linux_${TARGETARCH}/manifest-tool" /out/manifest-tool; fi && \
+    /out/manifest-tool --version
 COPY . .
 # 用阶段 1 的前端产物覆盖占位目录,供 go:embed 打进二进制。
 COPY --from=web /web/dist ./web/dist

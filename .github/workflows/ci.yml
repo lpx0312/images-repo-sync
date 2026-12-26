@@ -80,3 +80,22 @@ jobs:
             sleep 2
           done
           echo "healthz 未就绪"; docker logs irs-ci; docker rm -f irs-ci; exit 1
+      - name: Cross-compile check (arm64, go stage only)
+        # 多架构发布(docker-publish.yml)是手动触发的,Dockerfile 里 Go 阶段的交叉编译问题
+        # (例如交叉编译时 go install 不允许设置 GOBIN)只能在这里被自动拦住。
+        # Go 阶段固定在构建机上原生执行(--platform=$BUILDPLATFORM,无需 QEMU),这里只交叉编译
+        # 不运行,大部分层复用上一步的缓存;校验产物确实是 aarch64(ELF 头 e_machine=0xb7)。
+        run: |
+          docker buildx build --platform linux/arm64 --target go \
+            --build-arg ZONE=global --provenance=false -t images-repo-sync:go-arm64 --load .
+          cid=$(docker create images-repo-sync:go-arm64)
+          docker cp "$cid:/out/manifest-tool" /tmp/mt-arm64
+          docker cp "$cid:/out/server" /tmp/server-arm64
+          docker rm "$cid" >/dev/null
+          for f in /tmp/mt-arm64 /tmp/server-arm64; do
+            machine="$(od -An -tx1 -j 18 -N 1 "$f" | tr -d ' ')"
+            if [ "$machine" != "b7" ]; then
+              echo "$f 不是 arm64 产物(e_machine=$machine,期望 b7)"; exit 1
+            fi
+            echo "$f: aarch64 OK"
+          done
