@@ -2,12 +2,14 @@ package cli
 
 import (
 	"fmt"
+
+	"images-repo-sync/internal/skopeo"
 )
 
 // settingsCommands 系统设置相关命令。
 var settingsCommands = []command{
 	{name: "settings get", usage: "", desc: "查看系统设置(默认同步架构等)", run: cmdSettingsGet},
-	{name: "settings set", usage: "--default-arch amd64|arm64|all", desc: "修改系统设置", run: cmdSettingsSet},
+	{name: "settings set", usage: "--default-arch amd64|arm64|amd64arm64|all", desc: "修改系统设置", run: cmdSettingsSet},
 }
 
 func cmdSettingsGet(a *App, args []string) error {
@@ -38,18 +40,16 @@ func cmdSettingsGet(a *App, args []string) error {
 }
 
 func cmdSettingsSet(a *App, args []string) error {
-	fs := a.newFlagSet("settings set", "--default-arch amd64|arm64|all")
-	arch := fs.String("default-arch", "", "默认同步架构: amd64 / arm64 / all")
+	fs := a.newFlagSet("settings set", "--default-arch amd64|arm64|amd64arm64|all")
+	arch := fs.String("default-arch", "", "默认同步架构: amd64 / arm64 / amd64arm64 / all")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *arch == "" {
 		return fmt.Errorf("请至少指定一个要修改的设置项,如 --default-arch amd64")
 	}
-	switch *arch {
-	case "amd64", "arm64", "all":
-	default:
-		return fmt.Errorf("--default-arch 无效: %s(可选 amd64 / arm64 / all)", *arch)
+	if !skopeo.ValidArch(*arch) {
+		return fmt.Errorf("--default-arch 无效: %s(可选 %s)", *arch, skopeo.ArchHelp())
 	}
 	body := map[string]any{"default_arch": *arch}
 	var res map[string]any

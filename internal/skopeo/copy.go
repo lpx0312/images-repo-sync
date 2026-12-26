@@ -8,10 +8,30 @@ import (
 
 // 架构选择常量。
 const (
-	ArchAMD64 = "amd64" // 仅 x86-64
-	ArchARM64 = "arm64" // 仅 ARM 64(如树莓派4/鲲鹏/Graviton)
-	ArchAll   = "all"   // 所有架构(完整 manifest list)
+	ArchAMD64      = "amd64"      // 仅 x86-64
+	ArchARM64      = "arm64"      // 仅 ARM 64(如树莓派4/鲲鹏/Graviton)
+	ArchAMD64ARM64 = "amd64arm64" // 仅 linux/amd64 + linux/arm64 两个平台(取值长度受 sync_tasks.arch varchar(10) 限制)
+	ArchAll        = "all"        // 所有架构(完整 manifest list 原样复制,含 386/arm v7/ppc64le/s390x 等)
 )
+
+// ArchOptions 是可选的目标架构,顺序即帮助与报错文案里的顺序。
+var ArchOptions = []string{ArchAMD64, ArchARM64, ArchAMD64ARM64, ArchAll}
+
+// ValidArch 判断是否为合法的目标架构取值(空串不合法)。
+func ValidArch(s string) bool {
+	for _, a := range ArchOptions {
+		if s == a {
+			return true
+		}
+	}
+	return false
+}
+
+// ArchHelp 返回帮助与报错文案用的取值列表,如 "amd64 / arm64 / amd64arm64 / all"。
+func ArchHelp() string { return strings.Join(ArchOptions, " / ") }
+
+// tailLines 是失败时保留的命令输出尾部行数,用于错误定位。
+const tailLines = 6
 
 // CopyOptions 描述一次 skopeo copy 调用的全部参数。
 type CopyOptions struct {
@@ -19,12 +39,13 @@ type CopyOptions struct {
 	SrcAuthFile string // 源 auth.json 路径(可空)
 	SrcInsecure bool   // 源跳过 TLS 校验
 
-	DstRef      string // 完整目标引用
-	DstAuthFile string // 目标 auth.json 路径(可空)
-	DstInsecure bool   // 目标跳过 TLS 校验
+	DstRef       string // 完整目标引用
+	DstAuthFile  string // 目标 auth.json 路径(可空)
+	DstInsecure  bool   // 目标跳过 TLS 校验
+	DstPlainHTTP bool   // 目标为明文 HTTP registry(仅 ArchAMD64ARM64 的合并步骤使用,见 copyDualArch)
 
 	PreserveDigests bool   // 是否保留 digest(--preserve-digests)
-	Arch            string // 目标架构: amd64 / arm64 / all;空按 amd64 处理
+	Arch            string // 目标架构: amd64 / arm64 / amd64arm64 / all;空按 amd64 处理
 }
 
 // CopyResult 描述一次 copy 的结果。StderrTail 仅在失败时填充,便于排查。
@@ -41,14 +62,17 @@ type CopyResult struct {
 //   - ArchAll          → skopeo copy --all ...            (复制完整 manifest list)
 //   - ArchAMD64/ARM64  → skopeo --override-arch=<arch> --override-os=linux copy ...
 //     (仅复制指定架构,目标成为单架构镜像)
+//   - ArchAMD64ARM64   → 多步编排,只保留 linux/amd64 与 linux/arm64(见 dualarch.go)
 //
 // 注意:--override-arch 是 skopeo 的全局 flag,必须放在 copy 子命令之前;
 // 它与 --all 互斥,不能同时使用。
 func Copy(ctx context.Context, opt CopyOptions, handler LineHandler) CopyResult {
+	if opt.Arch == ArchAMD64ARM64 {
+		return copyDualArch(ctx, opt, handler)
+	}
 	args := buildCopyArgs(opt)
 
 	// 保留 stderr 末尾若干行用于错误定位。
-	const tailLines = 6
 	tail := newRingBuffer(tailLines)
 	err := runWithStream(ctx, args, func(line string) {
 		tail.push(line)
@@ -121,7 +145,7 @@ func IsPreserveDigestsConflict(stderrTail string) bool {
 func FriendlyCopyError(stderrTail string) string {
 	switch {
 	case strings.Contains(stderrTail, "no image found in manifest list for architecture"):
-		return "源镜像不包含所选架构:请把目标架构改为「所有架构」,或该镜像实际支持的架构。原始报错: " + stderrTail
+		return "源镜像不包含所选架构:请把目标架构改为「AMD64+ARM64」或「所有架构」,或该镜像实际支持的架构。原始报错: " + stderrTail
 	case strings.Contains(stderrTail, "manifest unknown") || strings.Contains(stderrTail, "manifest-unknown"):
 		return "源镜像或 tag 不存在:请确认镜像地址与 tag 是否正确。原始报错: " + stderrTail
 	case strings.Contains(stderrTail, "unauthorized"):

@@ -20,18 +20,20 @@ type Config struct {
 	AdminPassword         string
 	EncryptKey            string
 	SkopeoBin             string
-	TaskConcurrency       int // 任务并发 worker 数(默认 1 串行)
-	TaskRetentionDays     int // 已结束任务保留天数;0 = 永久保留
-	LoginLogRetentionDays int // 登录日志保留天数;0 = 永久保留
+	ManifestToolBin       string // manifest-tool 可执行文件(仅「AMD64+ARM64」架构模式合并 manifest list 时使用)
+	TaskConcurrency       int    // 任务并发 worker 数(默认 1 串行)
+	TaskRetentionDays     int    // 已结束任务保留天数;0 = 永久保留
+	LoginLogRetentionDays int    // 登录日志保留天数;0 = 永久保留
 }
 
 // AppConfig 是全局配置单例,在 main 中通过 Load() 初始化。
 var AppConfig = &Config{
-	Port:          "8080",
-	DBPath:        "/data/images-repo-sync.db",
-	AdminUsername: "admin",
-	AdminPassword: "admin123",
-	SkopeoBin:     "skopeo",
+	Port:            "8080",
+	DBPath:          "/data/images-repo-sync.db",
+	AdminUsername:   "admin",
+	AdminPassword:   "admin123",
+	SkopeoBin:       "skopeo",
+	ManifestToolBin: "manifest-tool",
 }
 
 // Load 从环境变量读取配置并填充 AppConfig。
@@ -83,6 +85,9 @@ func Load() (*Config, error) {
 
 	if v := os.Getenv("SKOPEO_BIN"); v != "" {
 		c.SkopeoBin = v
+	}
+	if v := os.Getenv("MANIFEST_TOOL_BIN"); v != "" {
+		c.ManifestToolBin = v
 	}
 
 	c.TaskConcurrency = envInt("TASK_CONCURRENCY", 1)

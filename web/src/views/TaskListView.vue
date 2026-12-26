@@ -219,7 +219,7 @@ function modeLabel(m) {
   return { flat: '① 扁平', preserve_path: '② 保持路径', replace_host: '③ 换地址' }[m] || m
 }
 function archLabel(a) {
-  return { amd64: 'amd64', arm64: 'arm64', all: '所有架构' }[a] || a || 'amd64'
+  return { amd64: 'amd64', arm64: 'arm64', amd64arm64: 'amd64+arm64', all: '所有架构' }[a] || a || 'amd64'
 }
 function statusType(s) {
   return { pending: 'info', running: 'warning', success: 'success', failed: 'danger', canceled: 'info' }[s] || ''

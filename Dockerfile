@@ -51,6 +51,14 @@ RUN case "${ZONE}" in \
 # 先拷依赖描述(go mod 只与模块图有关,与目标架构无关,只跑一次)。
 COPY go.mod go.sum ./
 RUN . /goenv.sh && go mod download
+# manifest-tool:「AMD64+ARM64」架构模式用它把各平台的临时 tag 合并成 manifest list
+# (skopeo copy 只有「单架构」与「全部」两种粒度,无法按白名单过滤)。纯静态二进制,同样按
+# TARGETARCH 交叉编译;go install pkg@version 独立于本模块解析依赖,不改动 go.mod,
+# 源走同一个 GOPROXY。放在 COPY . . 之前,源码变动不会让本层缓存失效。
+ARG MANIFEST_TOOL_VERSION=v2.2.1
+RUN . /goenv.sh && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOBIN=/out \
+    go install -ldflags "-X main.version=${MANIFEST_TOOL_VERSION}" \
+    github.com/estesp/manifest-tool/v2/cmd/manifest-tool@${MANIFEST_TOOL_VERSION}
 COPY . .
 # 用阶段 1 的前端产物覆盖占位目录,供 go:embed 打进二进制。
 COPY --from=web /web/dist ./web/dist
@@ -73,6 +81,7 @@ RUN case "${ZONE}" in \
     apk add --no-cache skopeo ca-certificates tzdata
 
 COPY --from=go /out/server /app/server
+COPY --from=go /out/manifest-tool /usr/local/bin/manifest-tool
 
 # 数据目录(SQLite 落盘于此)。容器以默认用户运行,以便能写入任意 uid 拥有的挂载卷
 # (SQLite 文件 + skopeo 缓存;本工具为单容器部署,不对外提权,root 运行可接受)。

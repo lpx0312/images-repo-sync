@@ -2,6 +2,25 @@
 
 本文件记录项目的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-26 新增「AMD64+ARM64」目标架构
+
+### 新增(Added)
+
+- **目标架构新增「AMD64+ARM64」(取值 `amd64arm64`)**:只保留源 manifest list 中的 `linux/amd64` 与 `linux/arm64` 两个平台,其余平台(386 / arm v6,v7 / ppc64le / s390x / riscv64 / windows / attestation 等)一律丢弃。此前只有「仅单架构」与「所有架构」两档,而「所有架构」是 `skopeo copy --all` **原样完整复制**,源里有什么平台就带什么平台,并不限于 amd64/arm64。Web 新建任务、系统设置(默认架构)、CLI `--arch` / `--default-arch` 均可选用。
+- **实现方式**(与 [acr-images-sync-action](https://github.com/lpx0312/acr-images-sync-action) 一致):`skopeo inspect --raw` 读源 manifest 统计白名单命中情况 → 每个命中平台 `skopeo copy` 到目标仓库的临时 tag `<目标 tag>-<arch>-tmp` → `manifest-tool push from-spec` 合并成 manifest list 推到目标 tag。**成功后临时 tag 保留在目标仓库**:多数仓库(registry:2 等)「按 tag 删除」删的是 tag 指向的 manifest 而不只是 tag,删掉临时 tag 等于删掉 manifest list 的子镜像,目标镜像随即损坏(本地端到端实测踩中);再次同步同一镜像时同名临时 tag 自动覆盖。仅在同步失败时尽力清理临时 tag(删除失败只告警;任务取消时跳过)。源是单平台镜像、或 list 里只含其中一个平台时,直接按单架构复制,不产生临时 tag;两个平台都不含时报可读错误并列出实际平台。
+- 镜像新增 **manifest-tool**(Go 构建阶段 `go install` 编出,amd64/arm64 各自交叉编译,源走同一个 GOPROXY);新增环境变量 `MANIFEST_TOOL_BIN`(默认 `manifest-tool`);启动自检打印其版本,缺失时仅告警且只有该架构模式不可用。CI 镜像冒烟增加 `skopeo --version && manifest-tool --version` 检查。
+- 测试基础设施:fake 替身同时充当 manifest-tool(新增 `inspect --raw` / `delete` / `push from-spec` 的关键字契约),新增调用日志 `StartFakeCallLog` / `ReadFakeCalls`,用于断言多步编排的调用序列。
+
+### 变更(Changed)
+
+- 架构取值的校验与帮助文案统一取自 `skopeo.ArchOptions` / `ArchHelp()`(API 与 CLI 共用),「源镜像不包含所选架构」的提示同时给出「AMD64+ARM64」与「所有架构」两个替代选项。
+- 新建任务页的架构说明补充:「所有架构」会带上 manifest list 里的全部平台。
+
+### 升级注意
+
+- 取值长度受 `sync_tasks.arch varchar(10)` 限制,规范值是不带符号的 `amd64arm64`(API/CLI 不接受 `amd64+arm64` 这种带 `+` 的写法,会报错并列出可选值)。无需数据库迁移。
+- 每个按「AMD64+ARM64」同步的镜像,在目标仓库除了 `<tag>` 本身,还会多出 `<tag>-amd64-tmp` 与 `<tag>-arm64-tmp` 两个 tag,属预期行为,请勿手动删除(删除会使 `<tag>` 的 manifest list 缺少子镜像而无法拉取)。再次同步同一镜像时会复用(覆盖)这两个 tag,不会无限累积。
+
 ## [Unreleased] — 2026-12-25 自动匹配源放宽 · 任务手动重试
 
 ### 新增(Added)

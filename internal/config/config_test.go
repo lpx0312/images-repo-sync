@@ -21,7 +21,7 @@ func TestLoadDefaults(t *testing.T) {
 	withDefaults(t, func() {
 		// 清空可能来自宿主环境的干扰变量。
 		for _, k := range []string{"PORT", "JWT_SECRET", "ADMIN_USERNAME", "ADMIN_PASSWORD",
-			"ENCRYPT_KEY", "SKOPEO_BIN", "TASK_CONCURRENCY", "TASK_RETENTION_DAYS", "LOGIN_LOG_RETENTION_DAYS"} {
+			"ENCRYPT_KEY", "SKOPEO_BIN", "MANIFEST_TOOL_BIN", "TASK_CONCURRENCY", "TASK_RETENTION_DAYS", "LOGIN_LOG_RETENTION_DAYS"} {
 			t.Setenv(k, "")
 		}
 		dbDir := t.TempDir()
@@ -49,6 +49,9 @@ func TestLoadDefaults(t *testing.T) {
 		if c.SkopeoBin != "skopeo" {
 			t.Errorf("默认 SkopeoBin = %q", c.SkopeoBin)
 		}
+		if c.ManifestToolBin != "manifest-tool" {
+			t.Errorf("默认 ManifestToolBin = %q", c.ManifestToolBin)
+		}
 		if c.TaskConcurrency != 1 {
 			t.Errorf("默认并发 = %d, want 1", c.TaskConcurrency)
 		}
@@ -74,6 +77,7 @@ func TestLoadOverrides(t *testing.T) {
 		t.Setenv("ADMIN_PASSWORD", "p@ss")
 		t.Setenv("ENCRYPT_KEY", "enc-key")
 		t.Setenv("SKOPEO_BIN", "/usr/local/bin/skopeo2")
+		t.Setenv("MANIFEST_TOOL_BIN", "/opt/bin/manifest-tool")
 		t.Setenv("TASK_CONCURRENCY", "4")
 		t.Setenv("TASK_RETENTION_DAYS", "0")
 		t.Setenv("LOGIN_LOG_RETENTION_DAYS", "-5") // 负数归 0(永久保留)
@@ -83,7 +87,8 @@ func TestLoadOverrides(t *testing.T) {
 			t.Fatalf("Load 失败: %v", err)
 		}
 		if c.Port != "9090" || c.JWTSecret != "my-secret" || c.AdminUsername != "root" ||
-			c.AdminPassword != "p@ss" || c.EncryptKey != "enc-key" || c.SkopeoBin != "/usr/local/bin/skopeo2" {
+			c.AdminPassword != "p@ss" || c.EncryptKey != "enc-key" || c.SkopeoBin != "/usr/local/bin/skopeo2" ||
+			c.ManifestToolBin != "/opt/bin/manifest-tool" {
 			t.Errorf("环境变量覆盖结果不对: %+v", c)
 		}
 		if c.TaskConcurrency != 4 {

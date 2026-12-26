@@ -71,7 +71,11 @@ jobs:
             images-repo-sync:ci
           for i in $(seq 1 30); do
             if curl -sf http://localhost:18080/api/healthz; then
-              echo "healthz OK"; docker rm -f irs-ci; exit 0
+              echo "healthz OK"
+              # 镜像同步依赖的两个外部命令都必须在镜像里:skopeo(复制)与
+              # manifest-tool(「AMD64+ARM64」架构模式合并 manifest list)。
+              docker exec irs-ci sh -c 'skopeo --version && manifest-tool --version'
+              docker rm -f irs-ci; exit 0
             fi
             sleep 2
           done

@@ -36,7 +36,7 @@ type createTaskRequest struct {
 	TargetRegistryIDs []uint   `json:"target_registry_ids" binding:"required"`
 	Mode              string   `json:"mode" binding:"required"`
 	TargetProject     string   `json:"target_project"`
-	Arch              string   `json:"arch"` // amd64 / arm64 / all;空按 amd64
+	Arch              string   `json:"arch"` // amd64 / arm64 / amd64arm64 / all;空取系统设置 default_arch
 	Refs              []string `json:"refs" binding:"required"`
 }
 
@@ -101,10 +101,8 @@ func (h *TaskHandler) Create(c *gin.Context) {
 	if arch == "" {
 		arch = h.defaultArch()
 	}
-	switch arch {
-	case skopeo.ArchAMD64, skopeo.ArchARM64, skopeo.ArchAll:
-	default:
-		badReq(c, "架构参数无效,可选: amd64 / arm64 / all")
+	if !skopeo.ValidArch(arch) {
+		badReq(c, "架构参数无效,可选: "+skopeo.ArchHelp())
 		return
 	}
 

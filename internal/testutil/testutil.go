@@ -8,10 +8,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -89,12 +91,60 @@ func FakeSkopeo(tb testing.TB) string {
 	return fakeBinPath
 }
 
-// UseFakeSkopeo 把全局 SkopeoBin 指向 fake 替身,测试结束恢复原值。
+// UseFakeSkopeo 把全局 SkopeoBin 与 ManifestToolBin 指向 fake 替身,测试结束恢复原值。
+// 同一个替身按子命令区分 skopeo 与 manifest-tool 两种角色。
 func UseFakeSkopeo(tb testing.TB) {
 	tb.Helper()
-	saved := config.AppConfig.SkopeoBin
-	config.AppConfig.SkopeoBin = FakeSkopeo(tb)
-	tb.Cleanup(func() { config.AppConfig.SkopeoBin = saved })
+	fake := FakeSkopeo(tb)
+	savedSkopeo := config.AppConfig.SkopeoBin
+	savedMT := config.AppConfig.ManifestToolBin
+	config.AppConfig.SkopeoBin = fake
+	config.AppConfig.ManifestToolBin = fake
+	tb.Cleanup(func() {
+		config.AppConfig.SkopeoBin = savedSkopeo
+		config.AppConfig.ManifestToolBin = savedMT
+	})
+}
+
+// FakeCall 是 fake 替身的一次调用记录:参数,以及 manifest-tool push 的 spec 原文与
+// --docker-cfg 凭证文件原文(如有;这些临时文件调用结束即被删除,只在调用时刻留档)。
+type FakeCall struct {
+	Args []string `json:"args"`
+	Spec string   `json:"spec,omitempty"`
+	Cfg  string   `json:"cfg,omitempty"`
+}
+
+// StartFakeCallLog 让 fake 替身把每次调用的参数追加到调用日志,返回日志路径,测试结束删除。
+// 须在使用替身执行命令之前调用;用 ReadFakeCalls 读取。
+func StartFakeCallLog(tb testing.TB) string {
+	tb.Helper()
+	logPath := FakeSkopeo(tb) + ".calls"
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		tb.Fatalf("创建调用日志失败: %v", err)
+	}
+	tb.Cleanup(func() { _ = os.Remove(logPath) })
+	return logPath
+}
+
+// ReadFakeCalls 按发生顺序读取 StartFakeCallLog 记录的全部调用。
+func ReadFakeCalls(tb testing.TB, logPath string) []FakeCall {
+	tb.Helper()
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		tb.Fatalf("读取调用日志失败: %v", err)
+	}
+	var calls []FakeCall
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var c FakeCall
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			tb.Fatalf("解析调用日志行 %q 失败: %v", line, err)
+		}
+		calls = append(calls, c)
+	}
+	return calls
 }
 
 // BuildChartTgz 在内存中构造一个最小可解析的 helm chart tgz。

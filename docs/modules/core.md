@@ -49,6 +49,7 @@
 | ENCRYPT_KEY | 空=明文 | registry 密码加密密钥 |
 | ADMIN_USERNAME / ADMIN_PASSWORD | admin / admin123 | 仅 users 空时 seed,弱默认无强制修改 |
 | SKOPEO_BIN | skopeo | skopeo 可执行路径 |
+| MANIFEST_TOOL_BIN | manifest-tool | manifest-tool 可执行路径,仅「AMD64+ARM64」(`amd64arm64`)架构模式合并 manifest list 时使用;缺失时启动自检告警,仅该模式不可用 |
 | TASK_CONCURRENCY | 1 | worker 数,clamp 1..8 |
 | TASK_RETENTION_DAYS | 30 | 终态任务保留天数,0=永久 |
 | LOGIN_LOG_RETENTION_DAYS | 180 | 登录日志保留天数,0=永久 |

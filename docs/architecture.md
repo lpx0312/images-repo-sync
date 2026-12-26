@@ -39,10 +39,10 @@ internal/api(router.go:Gin+CORS+7个Handler注册;前端静态回退)
 - **internal/middleware**:AuthRequired 验签后回查用户(不存在/禁用拒绝),改密后比对 token 签发时间吊销旧 token,注入 userID/username。
 - **internal/model**:8 张表+状态/模式/仓库类型常量(见 §4)。
 - **internal/registry**:`client.go` 共享 http.Client(insecure 可选)/BasicAuth 头;`probe.go` Registry v2 ping→basic/bearer challenge 探测,网络错误分类中文提示。
-- **internal/skopeo**:`copy.go` Copy 拼装 `skopeo [--override-arch=X --override-os=linux] copy [--all] [--preserve-digests] --src/dest-authfile --src/dest-tls-verify docker://S docker://D`,双流回调经 channel 串行化,FriendlyCopyError 翻译常见错误,IsPreserveDigestsConflict 识别 SWR 拒收场景;`exec.go` runWithStream(bufio.Reader 无上限排空,单消费者串行回调)/captureStdout/BinVersion;`authfile.go` 临时 auth.json 写入/清理;`catalog.go` ListTags;`ref.go` ParseSource/StripScheme/ResolveTarget(三种模式目标 ref 计算,Docker Hub 官方域名归一化,空目标 host 拒绝)。
+- **internal/skopeo**:`copy.go` Copy 拼装 `skopeo [--override-arch=X --override-os=linux] copy [--all] [--preserve-digests] --src/dest-authfile --src/dest-tls-verify docker://S docker://D`,双流回调经 channel 串行化,FriendlyCopyError 翻译常见错误,IsPreserveDigestsConflict 识别 SWR 拒收场景,ArchOptions/ValidArch/ArchHelp 是架构取值的唯一出处;`dualarch.go` 「AMD64+ARM64」(`amd64arm64`)多步编排:`skopeo inspect --raw` 读源 manifest 统计白名单(linux/amd64、linux/arm64)命中情况 → 逐架构 `skopeo copy` 到临时 tag `<目标 tag>-<arch>-tmp` → `manifest-tool push from-spec` 合并成 manifest list(凭证由目标 auth.json 派生,键改写为裸主机名;`--insecure`/`--plain-http` 跟随目标配置);**成功后保留临时 tag**(多数仓库按 tag 删除会连带删掉 manifest,即 manifest list 的子镜像),仅在失败时 `skopeo delete` 尽力清理(删除失败只告警;任务取消时跳过);源为单平台镜像或只命中一个平台时直接按单架构复制;`exec.go` runWithStream/runBinWithStream(bufio.Reader 无上限排空,单消费者串行回调,后者供 manifest-tool 复用)/captureStdout/BinVersion/ManifestToolVersion;`authfile.go` 临时 auth.json 写入/清理;`catalog.go` ListTags;`ref.go` ParseSource/StripScheme/ResolveTarget(三种模式目标 ref 计算,Docker Hub 官方域名归一化,空目标 host 拒绝)。
 - **internal/store**:`store.go` Init(DSN:foreign_keys+WAL+busy_timeout 10s,连接池 4/2)、AutoMigrate 8 表、seed admin 与 default_arch、RecordLoginLog、RecoverChartUploads;`retention.go` StartRetention 每天批量(500/批)删过期任务与 chart 上传记录。
 - **internal/task**:`manager.go` Manager 单例(队列 chan 64、worker×TASK_CONCURRENCY、SSE 订阅/历史 2000 条/取消注册,broadcast 锁内非阻塞发送);`runner.go` runTask 主流程;`recover.go` 启动恢复(running→failed、pending 重新入队);`types.go` 凭证加载/解密。
-- **internal/testutil**:`testutil.go` NewTestDB(内存 SQLite+迁移,cleanup 还原全局 store.DB)、FakeSkopeo/UseFakeSkopeo(把 SkopeoBin 指向编译好的替身)、BuildChartTgz/WriteChartTgz、WaitFor 轮询;`fakeskopeo/main.go` skopeo 替身,按引用关键字模拟:成功/failcopy/noarch/preserveconflict/conflictonce/manifestunknown/slowcopy(30s 测取消)/dualstream(双流并发)/longline(2MB 超长行)/failtags/badjson(list-tags)/failinspect/varydigest(按 ref 可变 digest)。
+- **internal/testutil**:`testutil.go` NewTestDB(内存 SQLite+迁移,cleanup 还原全局 store.DB)、FakeSkopeo/UseFakeSkopeo(把 SkopeoBin 与 ManifestToolBin 同时指向编译好的替身)、StartFakeCallLog/ReadFakeCalls(记录并读取替身的每次调用,含 push 的 spec 与 --docker-cfg 原文)、BuildChartTgz/WriteChartTgz、WaitFor 轮询;`fakeskopeo/main.go` 同时充当 skopeo 与 manifest-tool 替身,按引用关键字模拟:成功/failcopy/noarch/preserveconflict/conflictonce/manifestunknown/slowcopy(30s 测取消)/dualstream(双流并发)/longline(2MB 超长行)/failtags/badjson(list-tags)/failinspect/varydigest(按 ref 可变 digest);inspect --raw:dualindex(amd64+arm64+ppc64le+证明清单)/amd64index/arm64index/otherindex(一个都不命中)/badraw/failraw;delete:faildelete;push from-spec:failmerge。
 - **web/src**:Vue3+pinia+vue-router+Element Plus。路由:`/login`(public)、`/tasks`、`/tasks/:id`、`/sync/new`、`/registries`、`/chart-repos`、`/chart-upload`、`/settings`,未登录守卫跳转。状态:仅 `stores/auth.js`(token 存 localStorage(记住我)/sessionStorage,30 分钟无操作自动登出)。API 封装:`api/client.js` axios 实例(baseURL=/api,30s 超时,请求注 Bearer,响应统一拆 {data}/{error},401 清态跳登录)、`api/index.js` 按域分组。组件:`CatalogBrowser`、`ChangePasswordDialog`、`ModePreview`;utils/ref.js 前端复刻后端 ref 解析逻辑(需与 skopeo/ref.go 保持一致)。
 - **docs/cli.md** CLI 完整文档;**skills/irs-sync/SKILL.md** AI 技能(irs CLI 操作);**.github/workflows/docker-publish.yml** 手动触发的多架构构建推送 ACR。
 
@@ -53,7 +53,7 @@ internal/api(router.go:Gin+CORS+7个Handler注册;前端静态回退)
 **同步任务全链路**:
 
 1. `POST /api/tasks` → task.go:56 Create:校验(refs≤500、目标≤10、明细≤2000)→ ref 规整去重剥 scheme → 源解析:显式源或按主机名匹配 InSourceGroup 仓库,不匹配且 docker.io 则匿名 → `skopeo.ResolveTarget` 按模式算目标 ref → 展开明细落库 → `task.Instance().Enqueue(t.ID)`。
-2. Manager worker 消费 → `runTask`(runner.go):事务加载+**仅 pending 可置 running 的乐观锁**(防终态任务重复投递重跑)→ 解析每条 item 生效源/目标 ID → loadRegistryCredsByID 解密凭证 → 预登录所有源仓库 registry.Probe,失败即中止(兜底按明细回填计数)→ WriteAuthFile 生成临时 auth.json → 按目标分组串行逐条 `skopeo.Copy`(SWR 目标自动关 --preserve-digests;失败特征匹配再降级重试一次)→ 成功后 InspectDigest 回填 → item 状态落库 → 任务终态+succeeded/failed/skipped 更新。arch 未指定时取 system_settings 的 default_arch。
+2. Manager worker 消费 → `runTask`(runner.go):事务加载+**仅 pending 可置 running 的乐观锁**(防终态任务重复投递重跑)→ 解析每条 item 生效源/目标 ID → loadRegistryCredsByID 解密凭证 → 预登录所有源仓库 registry.Probe,失败即中止(兜底按明细回填计数)→ WriteAuthFile 生成临时 auth.json → 按目标分组串行逐条 `skopeo.Copy`(SWR 目标自动关 --preserve-digests;失败特征匹配再降级重试一次;架构为 `amd64arm64` 时 Copy 内部走「逐架构复制 → manifest-tool 合并」多步编排(成功后保留临时 tag),见 §3 internal/skopeo)→ 成功后 InspectDigest 回填 → item 状态落库 → 任务终态+succeeded/failed/skipped 更新。arch 未指定时取 system_settings 的 default_arch。
 3. 取消:`POST /api/tasks/:id/cancel` → Manager.Cancel 调 context cancelFunc,剩余 item 置 skipped。
 4. 进度:SSE `GET /api/tasks/:id/stream`:先发 snapshot 事件→已结束任务从 DB 回放 item 结果→运行中先回放历史再实时转发,15s 心跳。
 5. 重启恢复:main.go:42-45 → task/recover.go(running→failed+refreshTaskCounts,pending 重新入队)、store.go:125(chart 上传置失败)。
@@ -74,7 +74,7 @@ internal/api(router.go:Gin+CORS+7个Handler注册;前端静态回退)
 
 ## 7. 配置项(config/config.go,.env.example)
 
-`PORT`(8080)、`DB_PATH`(/data/…db,目录不可写回退 ./data)、`JWT_SECRET`(空则随机,重启即失效)、`ADMIN_USERNAME/PASSWORD`(仅首次 seed)、`ENCRYPT_KEY`(空=明文存密码)、`SKOPEO_BIN`、`TASK_CONCURRENCY`(1-8,默认1)、`TASK_RETENTION_DAYS`(30,0=永久)、`LOGIN_LOG_RETENTION_DAYS`(180)。
+`PORT`(8080)、`DB_PATH`(/data/…db,目录不可写回退 ./data)、`JWT_SECRET`(空则随机,重启即失效)、`ADMIN_USERNAME/PASSWORD`(仅首次 seed)、`ENCRYPT_KEY`(空=明文存密码)、`SKOPEO_BIN`、`MANIFEST_TOOL_BIN`(manifest-tool,仅「AMD64+ARM64」架构模式使用)、`TASK_CONCURRENCY`(1-8,默认1)、`TASK_RETENTION_DAYS`(30,0=永久)、`LOGIN_LOG_RETENTION_DAYS`(180)。
 
 ## 8. 测试基础设施
 

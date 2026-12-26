@@ -6,7 +6,17 @@
 //	skopeo --version                       → stdout 输出版本行
 //	skopeo list-tags ... docker://R        → stdout 输出 {"Repository":..,"Tags":[..]}
 //	skopeo inspect --format {{.Digest}} .. → stdout 输出 sha256:...
+//	skopeo inspect --raw docker://R        → stdout 输出 manifest 原文(按引用关键字,见下)
 //	skopeo copy ... docker://S docker://D  → 按引用中的关键字决定成败(见下)
+//	skopeo delete docker://R              → 成功(faildelete 关键字时失败)
+//	manifest-tool push from-spec F        → 读 F(YAML spec),按 spec 内容关键字决定成败(见下)
+//
+// 同一个二进制同时充当 skopeo 与 manifest-tool 的替身:config.AppConfig.ManifestToolBin
+// 也可指向它,按子命令(copy / delete / inspect / push)区分角色。
+//
+// 若替身可执行文件旁存在同名加 .calls 后缀的文件(如 irs-fake-skopeo-123.exe.calls),
+// 每次调用都会把参数追加记录为该文件里的一行 JSON {"args":[...]}(manifest-tool 的
+// push 额外带 spec 原文);文件不存在则不记录。见 testutil.StartFakeCallLog。
 //
 // copy 的行为由源/目标引用中包含的关键字控制(任一命中即生效):
 //
@@ -19,18 +29,35 @@
 //	longline          → 成功,先写一行 2MB 无换行(超调用方 bufio.Scanner 1MB 上限)再收尾(测缓冲上限与排空)
 //	其余               → 成功,stdout/stderr 输出若干进度行
 //
-// list-tags 与 inspect 同样按引用关键字控制:
+// list-tags 与 inspect(非 --raw)同样按引用关键字控制:
 //
 //	failtags    → list-tags 失败,stderr 含 unauthorized
 //	badjson     → list-tags 输出非法 JSON(测解析错误分支)
 //	failinspect → inspect 失败退出 1
 //	varydigest  → inspect 按 ref 哈希输出可变 digest(测 digest 差异逻辑)
+//
+// inspect --raw 按引用关键字决定 manifest 的形状(测「AMD64+ARM64」的过滤分支):
+//
+//	dualindex   → manifest list:linux/amd64 + linux/arm64 + linux/ppc64le + unknown/unknown(证明清单)
+//	amd64index  → manifest list:linux/amd64 + unknown/unknown(只命中一个平台)
+//	arm64index  → manifest list:linux/arm64 + linux/s390x(只命中一个平台)
+//	otherindex  → manifest list:linux/ppc64le + linux/s390x + windows/amd64(一个都不命中)
+//	badraw      → 输出非法 JSON(测解析错误分支)
+//	failraw     → inspect 命令失败退出 1
+//	longerr     → inspect 命令失败,stderr 输出约 400 字符的长报错(根因标记在末尾,测截断)
+//	其余         → 单平台镜像 manifest(没有 manifests 字段)
+//
+// manifest-tool push from-spec 按 spec 原文的关键字控制:failmerge → 失败退出 1,其余成功。
+// skopeo delete 按 ref 关键字控制:faildelete → 失败(仓库不支持删除),missingtag → 失败
+// 且 stderr 含 manifest unknown(tag 不存在),其余成功。
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -38,12 +65,22 @@ import (
 
 const fakeDigest = "sha256:faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
+// callLog 记录一次调用:参数,以及 manifest-tool push 的 spec 原文与 --docker-cfg 凭证文件
+// 原文(如有;这些临时文件在调用结束后即被调用方删除,只能在此刻留档)。
+type callLog struct {
+	Args []string `json:"args"`
+	Spec string   `json:"spec,omitempty"`
+	Cfg  string   `json:"cfg,omitempty"`
+}
+
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "fake skopeo: 缺少参数")
 		os.Exit(1)
 	}
+	// 在分派前记录,失败退出(os.Exit 会跳过 defer)的路径同样有记录。
+	logCall(args)
 
 	switch subcommand(args) {
 	case "--version":
@@ -63,6 +100,10 @@ func main() {
 		return
 	case "inspect":
 		ref := lastRef(args)
+		if hasFlag(args, "--raw") {
+			inspectRaw(ref)
+			return
+		}
 		switch {
 		case strings.Contains(ref, "failinspect"):
 			fmt.Fprintln(os.Stderr, "fake skopeo: inspect failed")
@@ -136,20 +177,143 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Writing manifest to image destination\n")
 		fmt.Println("Storing signatures")
 		return
+	case "delete":
+		switch {
+		case strings.Contains(lastRef(args), "faildelete"):
+			fmt.Fprintln(os.Stderr, "unsupported: deleting tags is disabled")
+			os.Exit(1)
+		case strings.Contains(lastRef(args), "missingtag"):
+			// 模拟 tag 本就不存在:非零退出,stderr 含 OCI 错误码。
+			fmt.Fprintln(os.Stderr, `time="..." level=fatal msg="attempting delete endpoint: manifest unknown")`)
+			os.Exit(1)
+		}
+		return
+	case "push":
+		// manifest-tool push from-spec <file>:全局 flag(--docker-cfg 等)在 push 之前。
+		i := subcommandIndex(args)
+		if i+2 != len(args)-1 || args[i+1] != "from-spec" {
+			fmt.Fprintf(os.Stderr, "fake manifest-tool: 不支持的参数 %v", args)
+			os.Exit(1)
+		}
+		specRaw, err := os.ReadFile(args[len(args)-1])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "manifest-tool failed with error: cannot read file %q: %v", args[len(args)-1], err)
+			os.Exit(1)
+		}
+		specText := string(specRaw)
+		if strings.Contains(specText, "failmerge") {
+			fmt.Fprintln(os.Stderr, "manifest-tool failed with error: failed to push image: pushing image failed: unauthorized: authentication required")
+			os.Exit(1)
+		}
+		fmt.Printf("Digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 1234\n")
+		return
 	}
 	fmt.Fprintf(os.Stderr, "fake skopeo: 不支持的命令 %q", subcommand(args))
 	os.Exit(1)
 }
 
-// subcommand 返回第一个非 flag 参数(--override-arch 等全局 flag 可能在子命令之前)。
-func subcommand(args []string) string {
+// inspectRaw 输出 skopeo inspect --raw 的 manifest 原文,形状由引用关键字决定。
+func inspectRaw(ref string) {
+	entry := func(osName, arch string) string {
+		return fmt.Sprintf(`{"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","size":1234,"platform":{"architecture":%q,"os":%q}}`, arch, osName)
+	}
+	index := func(entries ...string) string {
+		return `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` + strings.Join(entries, ",") + `]}`
+	}
+	var out string
+	switch {
+	case strings.Contains(ref, "failraw"):
+		fmt.Fprintln(os.Stderr, "fake skopeo: raw inspect failed")
+		os.Exit(1)
+	case strings.Contains(ref, "longerr"):
+		// 约 400 字符的长报错,根因标记在末尾:用于验证调用方没有把 stderr 截断在 200 字节处。
+		fmt.Fprintln(os.Stderr, strings.Repeat("x", 380)+" ROOT_CAUSE=EOF")
+		os.Exit(1)
+	case strings.Contains(ref, "badraw"):
+		fmt.Println("{not json")
+		return
+	case strings.Contains(ref, "dualindex"):
+		out = index(entry("linux", "amd64"), entry("unknown", "unknown"), entry("linux", "ppc64le"), entry("linux", "arm64"))
+	case strings.Contains(ref, "amd64index"):
+		out = index(entry("unknown", "unknown"), entry("linux", "amd64"))
+	case strings.Contains(ref, "arm64index"):
+		out = index(entry("linux", "s390x"), entry("linux", "arm64"))
+	case strings.Contains(ref, "otherindex"):
+		out = index(entry("linux", "ppc64le"), entry("windows", "amd64"), entry("linux", "s390x"))
+	default:
+		// 单平台镜像 manifest:没有 manifests 字段。
+		out = `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{"mediaType":"application/vnd.docker.container.image.v1+json","size":1234,"digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"},"layers":[]}`
+	}
+	fmt.Println(out)
+}
+
+// logCall 把本次调用的参数追加到调用日志(替身旁的 <自身路径>.calls;文件不存在则忽略)。
+// manifest-tool 的 push from-spec <file> 额外把 spec 原文记入,便于断言合并内容。
+func logCall(args []string) {
+	path := callLogPath()
+	if path == "" {
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	c := callLog{Args: args}
 	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
-			return a
+		if path := strings.TrimPrefix(a, "--docker-cfg="); path != a {
+			if raw, err := os.ReadFile(path); err == nil {
+				c.Cfg = string(raw)
+			}
 		}
 	}
-	// 全是 flag:--version 之类。
-	return args[0]
+	if subcommand(args) == "push" && len(args) >= 2 && args[len(args)-2] == "from-spec" {
+		if raw, err := os.ReadFile(args[len(args)-1]); err == nil {
+			c.Spec = string(raw)
+		}
+	}
+	line, err := json.Marshal(c)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(line, '\n'))
+}
+
+// callLogPath 返回调用日志路径(替身可执行文件旁,同名加 .calls 后缀)。
+func callLogPath() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(self), filepath.Base(self)+".calls")
+}
+
+// hasFlag 判断参数里是否有指定的精确 flag(如 --raw)。
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// subcommand 返回第一个非 flag 参数(--override-arch 等全局 flag 可能在子命令之前)。
+func subcommand(args []string) string {
+	return args[subcommandIndex(args)]
+}
+
+// subcommandIndex 返回第一个非 flag 参数的下标;全是 flag 时为 0(--version 之类)。
+func subcommandIndex(args []string) int {
+	for i, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return i
+		}
+	}
+	return 0
 }
 
 // lastRef 返回最后一个 docker:// 引用(去前缀)。

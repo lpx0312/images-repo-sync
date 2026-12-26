@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -261,8 +263,19 @@ func assertExitNonZero(t *testing.T, what string, err error) {
 
 func TestUseFakeSkopeo(t *testing.T) {
 	before := config.AppConfig.SkopeoBin
+	beforeMT := config.AppConfig.ManifestToolBin
 	testutil.UseFakeSkopeo(t)
 	bin := config.AppConfig.SkopeoBin
+
+	t.Run("同时替换 ManifestToolBin 为同一个替身", func(t *testing.T) {
+		if config.AppConfig.ManifestToolBin != bin {
+			t.Fatalf("ManifestToolBin = %q, want 与 SkopeoBin 相同的替身路径 %q", config.AppConfig.ManifestToolBin, bin)
+		}
+		// 替身须在 UseFakeSkopeo 返回后仍可用,且测试结束应恢复两个配置。
+		if beforeMT == "" {
+			t.Fatalf("测试前置异常:原 ManifestToolBin 为空串")
+		}
+	})
 
 	t.Run("替换 SkopeoBin 为可执行文件", func(t *testing.T) {
 		if bin == before {
@@ -444,4 +457,183 @@ func TestFakeSkopeoCopy(t *testing.T) {
 			t.Errorf("stderr 缺少收尾行")
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// fake 替身对「AMD64+ARM64」流程的契约:inspect --raw / delete / manifest-tool push / 调用日志
+// ---------------------------------------------------------------------------
+
+// platformSet 解析 inspect --raw 输出,返回 os/arch 集合与是否为 manifest list。
+func platformSet(t *testing.T, out string) (map[string]bool, bool) {
+	t.Helper()
+	var m struct {
+		Manifests []struct {
+			Platform *struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+			} `json:"platform"`
+		} `json:"manifests"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("inspect --raw 输出不是合法 JSON: %v, out=%q", err, out)
+	}
+	set := map[string]bool{}
+	for _, e := range m.Manifests {
+		if e.Platform != nil {
+			set[e.Platform.OS+"/"+e.Platform.Architecture] = true
+		}
+	}
+	return set, len(m.Manifests) > 0
+}
+
+func TestFakeSkopeoInspectRaw(t *testing.T) {
+	bin := testutil.FakeSkopeo(t)
+
+	cases := []struct {
+		ref  string
+		want []string // 期望包含的平台;nil 表示不是 manifest list
+	}{
+		{"docker://ok/dualindex/img:1", []string{"linux/amd64", "linux/arm64", "linux/ppc64le", "unknown/unknown"}},
+		{"docker://ok/amd64index/img:1", []string{"linux/amd64", "unknown/unknown"}},
+		{"docker://ok/arm64index/img:1", []string{"linux/arm64", "linux/s390x"}},
+		{"docker://ok/otherindex/img:1", []string{"linux/ppc64le", "linux/s390x", "windows/amd64"}},
+		{"docker://ok/plain/img:1", nil},
+	}
+	for _, c := range cases {
+		out, _, err := runSkopeo(t, bin, "inspect", "--raw", c.ref)
+		if err != nil {
+			t.Fatalf("inspect --raw %s 失败: %v", c.ref, err)
+		}
+		set, isList := platformSet(t, strings.TrimSpace(out))
+		if (c.want == nil) == isList {
+			t.Errorf("%s: isList = %v, 与期望相反", c.ref, isList)
+		}
+		for _, p := range c.want {
+			if !set[p] {
+				t.Errorf("%s: 输出缺少平台 %s,实际 %v", c.ref, p, set)
+			}
+		}
+		if len(set) != len(c.want) {
+			t.Errorf("%s: 平台数 = %d, want %d(%v)", c.ref, len(set), len(c.want), set)
+		}
+	}
+
+	t.Run("badraw 退出 0 且输出非法 JSON", func(t *testing.T) {
+		out, _, err := runSkopeo(t, bin, "inspect", "--raw", "docker://ok/badraw/img:1")
+		if err != nil {
+			t.Fatalf("badraw 应退出 0,实际: %v", err)
+		}
+		if json.Valid([]byte(strings.TrimSpace(out))) {
+			t.Errorf("badraw 应输出非法 JSON,实际合法: %q", out)
+		}
+	})
+
+	t.Run("failraw 非零退出", func(t *testing.T) {
+		_, _, err := runSkopeo(t, bin, "inspect", "--raw", "docker://ok/failraw/img:1")
+		assertExitNonZero(t, "inspect --raw failraw", err)
+	})
+
+	t.Run("不带 --raw 的 inspect 不受形状关键字影响(仍输出 digest)", func(t *testing.T) {
+		out, _, err := runSkopeo(t, bin, "inspect", "--format", "{{.Digest}}", "docker://ok/dualindex/img:1")
+		if err != nil || !digestRe.MatchString(strings.TrimSpace(out)) {
+			t.Errorf("digest inspect 被形状关键字误伤: out=%q err=%v", out, err)
+		}
+	})
+}
+
+func TestFakeSkopeoDelete(t *testing.T) {
+	bin := testutil.FakeSkopeo(t)
+
+	if _, _, err := runSkopeo(t, bin, "delete", "docker://ok/img:1-amd64-tmp"); err != nil {
+		t.Errorf("普通 delete 应成功: %v", err)
+	}
+	_, errOut, err := runSkopeo(t, bin, "delete", "docker://ok/faildelete/img:1")
+	assertExitNonZero(t, "delete faildelete", err)
+	if !strings.Contains(errOut, "unsupported") {
+		t.Errorf("faildelete stderr %q 未含 unsupported", errOut)
+	}
+}
+
+func TestFakeManifestToolPush(t *testing.T) {
+	bin := testutil.FakeSkopeo(t)
+	specPath := filepath.Join(t.TempDir(), "spec.yaml")
+
+	writeSpec := func(target string) {
+		t.Helper()
+		spec := "image: " + target + "\nmanifests:\n  - image: " + target + "-amd64-tmp\n    platform:\n      os: linux\n      architecture: amd64\n"
+		if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+			t.Fatalf("写 spec 失败: %v", err)
+		}
+	}
+
+	t.Run("全局 flag 在 push 之前也可解析", func(t *testing.T) {
+		writeSpec("reg.example.com/proj/img:1")
+		out, _, err := runSkopeo(t, bin, "--insecure", "--plain-http", "push", "from-spec", specPath)
+		if err != nil {
+			t.Fatalf("push 应成功: %v", err)
+		}
+		if !strings.HasPrefix(strings.TrimSpace(out), "Digest: sha256:") {
+			t.Errorf("成功 push 应输出 Digest 行,实际 %q", out)
+		}
+	})
+
+	t.Run("failmerge 非零退出且 stderr 含认证失败", func(t *testing.T) {
+		writeSpec("reg.example.com/proj/failmerge/img:1")
+		_, errOut, err := runSkopeo(t, bin, "push", "from-spec", specPath)
+		assertExitNonZero(t, "push failmerge", err)
+		if !strings.Contains(errOut, "authentication required") {
+			t.Errorf("failmerge stderr %q 未含 authentication required", errOut)
+		}
+	})
+
+	t.Run("spec 文件不存在时非零退出", func(t *testing.T) {
+		_, _, err := runSkopeo(t, bin, "push", "from-spec", filepath.Join(t.TempDir(), "missing.yaml"))
+		assertExitNonZero(t, "push 缺 spec", err)
+	})
+}
+
+// TestFakeCallLog 锁定调用日志契约:StartFakeCallLog 之后每次调用记一行(含失败退出),
+// push 的 spec 与 --docker-cfg 文件原文一并留档,ReadFakeCalls 按序返回。
+func TestFakeCallLog(t *testing.T) {
+	bin := testutil.FakeSkopeo(t)
+
+	// 未开启调用日志时,替身旁不存在 .calls 文件,也不应自行创建。
+	if _, _, err := runSkopeo(t, bin, "--version"); err != nil {
+		t.Fatalf("--version 失败: %v", err)
+	}
+	if _, err := os.Stat(bin + ".calls"); !os.IsNotExist(err) {
+		t.Fatalf("未开启调用日志却存在日志文件: %v", err)
+	}
+
+	logPath := testutil.StartFakeCallLog(t)
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "spec.yaml")
+	cfgPath := filepath.Join(dir, "cfg.json")
+	if err := os.WriteFile(specPath, []byte("image: reg.example.com/a:1\n"), 0o644); err != nil {
+		t.Fatalf("写 spec 失败: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"auths":{"reg.example.com":{"auth":"eA=="}}}`), 0o600); err != nil {
+		t.Fatalf("写 cfg 失败: %v", err)
+	}
+
+	_, _, _ = runSkopeo(t, bin, "inspect", "--raw", "docker://ok/dualindex/img:1")
+	_, _, _ = runSkopeo(t, bin, "copy", "docker://ok/failcopy/img:1", "docker://ok/dst:1") // 失败退出也要记录
+	_, _, _ = runSkopeo(t, bin, "--docker-cfg="+cfgPath, "push", "from-spec", specPath)
+
+	calls := testutil.ReadFakeCalls(t, logPath)
+	if len(calls) != 3 {
+		t.Fatalf("调用记录数 = %d, want 3: %+v", len(calls), calls)
+	}
+	if !reflect.DeepEqual(calls[0].Args, []string{"inspect", "--raw", "docker://ok/dualindex/img:1"}) {
+		t.Errorf("第 1 条参数 = %v", calls[0].Args)
+	}
+	if len(calls[1].Args) != 3 || calls[1].Args[0] != "copy" {
+		t.Errorf("失败退出的 copy 未被记录或参数异常: %+v", calls[1])
+	}
+	if calls[2].Spec != "image: reg.example.com/a:1\n" || calls[2].Cfg != `{"auths":{"reg.example.com":{"auth":"eA=="}}}` {
+		t.Errorf("push 应留档 spec 与 cfg 原文: %+v", calls[2])
+	}
+	if calls[0].Spec != "" || calls[0].Cfg != "" {
+		t.Errorf("非 push 调用不应带 spec/cfg: %+v", calls[0])
+	}
 }

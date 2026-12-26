@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -295,6 +296,9 @@ func (m *Manager) runTask(taskID uint) (retErr error) {
 				DstInsecure:     dstCreds.Insecure,
 				PreserveDigests: preserveDigests,
 				Arch:            taskInfo.Arch,
+				// 目标配置带 http:// 前缀即明文 registry:「AMD64+ARM64」的合并步骤(manifest-tool)
+				// 不会像 skopeo 那样自动回退到 HTTP,需要显式告知。
+				DstPlainHTTP: strings.HasPrefix(strings.ToLower(dstCreds.Host), "http://"),
 			}
 			res := skopeo.Copy(ctx, copyOpt, logHandler)
 

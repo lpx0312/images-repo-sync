@@ -269,6 +269,16 @@ func TestSettingsCommands(t *testing.T) {
 	if gotBody["default_arch"] != "all" {
 		t.Errorf("body = %v", gotBody)
 	}
+	// 「AMD64+ARM64」的规范值 amd64arm64 可设为默认架构;带 + 号的别名拒绝并提示可选值。
+	if err := cmdSettingsSet(a2, []string{"--default-arch", "amd64arm64"}); err != nil {
+		t.Fatalf("amd64arm64 应可设置: %v", err)
+	}
+	if gotBody["default_arch"] != "amd64arm64" {
+		t.Errorf("body = %v", gotBody)
+	}
+	if err := cmdSettingsSet(a2, []string{"--default-arch", "amd64+arm64"}); err == nil || !strings.Contains(err.Error(), "amd64arm64") {
+		t.Errorf("别名应报错并提示可选值: %v", err)
+	}
 }
 
 func TestSortedKeys(t *testing.T) {

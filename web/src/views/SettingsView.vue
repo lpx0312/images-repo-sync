@@ -10,6 +10,7 @@
           <el-radio-group v-model="form.default_arch">
             <el-radio value="amd64">仅 AMD64</el-radio>
             <el-radio value="arm64">仅 ARM64</el-radio>
+            <el-radio value="amd64arm64">AMD64+ARM64</el-radio>
             <el-radio value="all">所有架构</el-radio>
           </el-radio-group>
           <div class="form-tip">

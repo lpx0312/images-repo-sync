@@ -98,12 +98,37 @@ func TestTasksCreateCmdValidation(t *testing.T) {
 		{"缺 mode", []string{"--source", "1", "--target", "2", "--refs", "x"}, "--mode 必填"},
 		{"非法 mode", []string{"--source", "1", "--target", "2", "--mode", "mirror", "--refs", "x"}, "--mode 无效"},
 		{"非法 arch", []string{"--source", "1", "--target", "2", "--mode", "flat", "--arch", "riscv", "--refs", "x"}, "--arch 无效"},
+		{"arch 别名(带 + 号)不接受", []string{"--source", "1", "--target", "2", "--mode", "flat", "--arch", "amd64+arm64", "--refs", "x"}, "--arch 无效"},
 		{"空 refs", []string{"--source", "1", "--target", "2", "--mode", "flat"}, "镜像列表为空"},
 	}
 	for _, c := range cases {
 		if err := cmdTasksCreate(a, c.args); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v (want 含 %q)", c.name, err, c.want)
 		}
+	}
+}
+
+func TestTasksCreateCmdDualArch(t *testing.T) {
+	var gotBody map[string]any
+	a, _ := apiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		dataResp(w, json.RawMessage(taskJSON))
+	})
+	if err := cmdTasksCreate(a, []string{
+		"--source", "1", "--target", "2", "--mode", "flat", "--project", "p",
+		"--arch", "amd64arm64", "--refs", "nginx:1",
+	}); err != nil {
+		t.Fatalf("create 失败: %v", err)
+	}
+	if gotBody["arch"] != "amd64arm64" {
+		t.Errorf("body.arch = %v, want amd64arm64", gotBody["arch"])
+	}
+	// 报错文案列出全部可选架构,便于用户发现规范值。
+	err := cmdTasksCreate(a, []string{
+		"--source", "1", "--target", "2", "--mode", "flat", "--arch", "amd64+arm64", "--refs", "nginx:1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "amd64arm64") {
+		t.Errorf("非法 arch 的报错应提示可选值: %v", err)
 	}
 }
 

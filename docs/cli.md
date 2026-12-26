@@ -134,7 +134,7 @@ irs tasks create --source 2 --target 1 --mode flat \
 | `--source` / `--target` | 源/目标仓库 ID(`irs registries list` 查看) |
 | `--mode` | `flat`(进项目扁平) / `preserve_path`(保留路径) / `replace_host`(仅换 host) |
 | `--project` | 目标 project(缺省用目标仓库的默认项目) |
-| `--arch` | `amd64` / `arm64` / `all`,默认 amd64 |
+| `--arch` | `amd64`(仅 AMD64)/ `arm64`(仅 ARM64)/ `amd64arm64`(只保留 linux/amd64 + linux/arm64 两个平台)/ `all`(所有架构,原样完整复制 manifest list)。缺省取服务端的默认架构设置 |
 | `--wait` | 创建后实时跟随 SSE 日志直到结束;有失败项时退出码 1 |
 
 ```bash
@@ -178,7 +178,7 @@ irs charts retry 16
 
 ```bash
 irs settings get
-irs settings set --default-arch amd64     # amd64 / arm64 / all(新建任务默认架构)
+irs settings set --default-arch amd64     # amd64 / arm64 / amd64arm64 / all(新建任务默认架构)
 ```
 
 ## JSON 输出与自动化

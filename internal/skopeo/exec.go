@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -20,7 +21,12 @@ type LineHandler func(line string)
 // 返回命令的合并退出错误(若被取消则返回 ctx.Err())。
 // 调用方可通过 cancel context 来终止运行中的命令(用于任务取消)。
 func runWithStream(ctx context.Context, args []string, handler LineHandler) error {
-	bin := config.AppConfig.SkopeoBin
+	return runBinWithStream(ctx, config.AppConfig.SkopeoBin, args, handler)
+}
+
+// runBinWithStream 执行 bin 的子命令,把 stdout/stderr 按行实时回调给 handler。
+// 语义同 runWithStream,供 skopeo 之外的外部命令(如 manifest-tool)复用。
+func runBinWithStream(ctx context.Context, bin string, args []string, handler LineHandler) error {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	// 隔离环境,避免继承宿主 DOCKER_CONFIG 等。
 	cmd.Env = []string{"PATH=" + defaultPath()}
@@ -35,7 +41,7 @@ func runWithStream(ctx context.Context, args []string, handler LineHandler) erro
 	}
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动 skopeo 失败: %w", err)
+		return fmt.Errorf("启动 %s 失败: %w", filepath.Base(bin), err)
 	}
 
 	// 合并 stdout+stderr 按行回调。顺序按各自读到的先后。
@@ -92,6 +98,12 @@ func defaultPath() string {
 // captureStdout 执行 skopeo 子命令,仅收集 stdout 全文(忽略 stderr)。
 // 供需要解析完整 JSON 输出的命令使用(如 list-tags),避免 stderr 行混入。
 func captureStdout(ctx context.Context, args []string) (string, error) {
+	return captureStdoutLimit(ctx, args, 200)
+}
+
+// captureStdoutLimit 同 captureStdout,但可指定失败时错误里附带的 stderr 长度上限。
+// skopeo 的 fatal 日志一行就有一两百字符,默认的 200 会把根因(如 pinging ... EOF)截掉。
+func captureStdoutLimit(ctx context.Context, args []string, maxErr int) (string, error) {
 	bin := config.AppConfig.SkopeoBin
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = []string{"PATH=" + defaultPath()}
@@ -102,8 +114,8 @@ func captureStdout(ctx context.Context, args []string) (string, error) {
 		}
 		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
 			msg := strings.TrimSpace(string(ee.Stderr))
-			if len(msg) > 200 {
-				msg = msg[:200] + "..."
+			if len(msg) > maxErr {
+				msg = msg[:maxErr] + "..."
 			}
 			return "", fmt.Errorf("%w: %s", err, msg)
 		}

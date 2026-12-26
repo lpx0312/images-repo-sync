@@ -137,10 +137,12 @@
             <el-radio-group v-model="form.arch">
               <el-radio-button value="amd64">仅 AMD64</el-radio-button>
               <el-radio-button value="arm64">仅 ARM64</el-radio-button>
+              <el-radio-button value="amd64arm64">AMD64+ARM64</el-radio-button>
               <el-radio-button value="all">所有架构</el-radio-button>
             </el-radio-group>
             <div class="form-tip">
-              仅同步所选架构的镜像。「所有架构」会完整复制多架构 manifest list;单架构模式下目标仓库得到的是单架构镜像。
+              仅同步所选架构的镜像。「所有架构」会完整复制多架构 manifest list(含 386、arm v7、ppc64le、s390x 等全部平台);
+              「AMD64+ARM64」只保留 linux/amd64 与 linux/arm64 两个平台;单架构模式下目标仓库得到的是单架构镜像。
             </div>
           </el-form-item>
 
@@ -318,7 +320,7 @@ function modeLabel(m) {
 }
 
 function archLabel(a) {
-  return { amd64: '仅 AMD64', arm64: '仅 ARM64', all: '所有架构' }[a] || a
+  return { amd64: '仅 AMD64', arm64: '仅 ARM64', amd64arm64: 'AMD64+ARM64', all: '所有架构' }[a] || a
 }
 
 function onSourceChange() {

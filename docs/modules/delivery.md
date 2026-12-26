@@ -30,7 +30,8 @@
 ## 5. 测试基础设施(internal/testutil)
 
 - **NewTestDB**:临时 SQLite 替换 `config.AppConfig` 各项 + `store.Init()`,seed admin/Admin@123 与 default_arch=amd64;cleanup **先还原 `store.DB=old` 再关闭新连接**,杜绝悬挂句柄导致的 "database is closed";`resetMu` 串行化全局替换。
-- **FakeSkopeo/UseFakeSkopeo**:`sync.Once` 首次把 fakeskopeo 编译到 `$TMPDIR/irs-fake-skopeo-<pid>.exe` 并缓存;`UseFakeSkopeo` 替换/恢复 `AppConfig.SkopeoBin`。替身按引用关键字控制行为——copy:`failcopy`(unauthorized)/`noarch`/`preserveconflict`/`conflictonce`(仅带 --preserve-digests 失败,模拟 SWR)/`manifestunknown`/`slowcopy`(30s,测取消)/`dualstream`(双流各 200 行并发,配 -race)/`longline`(2MB 超长行,测 Scanner 缓冲);list-tags:`failtags`/`badjson`;inspect:`failinspect`/`varydigest`(按 ref 哈希可变 digest)。
+- **FakeSkopeo/UseFakeSkopeo**:`sync.Once` 首次把 fakeskopeo 编译到 `$TMPDIR/irs-fake-skopeo-<pid>.exe` 并缓存;`UseFakeSkopeo` 同时替换/恢复 `AppConfig.SkopeoBin` 与 `AppConfig.ManifestToolBin`(同一个替身按子命令区分 skopeo / manifest-tool 两种角色)。替身按引用关键字控制行为——copy:`failcopy`(unauthorized)/`noarch`/`preserveconflict`/`conflictonce`(仅带 --preserve-digests 失败,模拟 SWR)/`manifestunknown`/`slowcopy`(30s,测取消)/`dualstream`(双流各 200 行并发,配 -race)/`longline`(2MB 超长行,测 Scanner 缓冲);list-tags:`failtags`/`badjson`;inspect:`failinspect`/`varydigest`(按 ref 哈希可变 digest);inspect --raw:`dualindex`/`amd64index`/`arm64index`/`otherindex`(不同平台组合)/`badraw`/`failraw`;delete:`faildelete`;manifest-tool push:`failmerge`。
+- **StartFakeCallLog/ReadFakeCalls**:开启后替身把每次调用记为 `<替身>.calls` 里的一行 JSON(含失败退出的调用),push 额外留档 spec 与 `--docker-cfg` 原文(这些临时文件调用结束即被删除);用于断言「AMD64+ARM64」的调用序列(inspect → copy×N → push → delete×N)。
 - **BuildChartTgz/WriteChartTgz**:内存构造最小可解析 chart tgz(可带/不带顶层目录);**WaitFor**:20ms 轮询至超时。
 - `testutil_test.go`(契约测试):锁定 8 表迁移、seed 密码正反向校验、WaitFor 三路径、各关键字行为(含双流完整性与 2MB 断言),是其余各包测试的地基。
 

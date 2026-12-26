@@ -14,7 +14,7 @@
 - 🔀 **三种同步模式**：单一项目（扁平）、保持源项目路径、仅替换仓库地址（见下文）。
 - 🎯 **多目标同步**：一次任务可勾选多个目标仓库（共用同一套模式/project/架构），按目标串行推送；明细按目标分组展示，单目标失败不影响其他目标。
 - 🧭 **自动匹配源**：粘贴镜像列表创建任务时无需选源仓库——按镜像地址的主机名自动匹配「仓库管理」里对应仓库的凭证（ACR、Harbor 各自的镜像一个任务同步），同主机多条记录时优先「加入源镜像组」的仓库；没配置的主机名（公开镜像、透明代理等）直接匿名拉取。同步前先逐个登录校验匹配到的源仓库，凭证问题提前暴露。
-- 🏗️ **目标架构**：新建任务可选仅 AMD64 / 仅 ARM64 / 所有架构（默认 AMD64，可在系统设置中修改默认值）。单架构使用 `skopeo --override-arch`；所有架构使用 `skopeo copy --all`。
+- 🏗️ **目标架构**：新建任务可选仅 AMD64 / 仅 ARM64 / AMD64+ARM64 / 所有架构（默认 AMD64，可在系统设置中修改默认值）。单架构使用 `skopeo --override-arch`；「所有架构」用 `skopeo copy --all` 原样复制整个 manifest list（**里面有什么平台就带什么**：386、arm v7、ppc64le、s390x、windows、attestation 等全都在）；「AMD64+ARM64」只保留 `linux/amd64` 与 `linux/arm64` 两个平台，其余丢弃——先逐架构复制到临时 tag（`<tag>-amd64-tmp` / `<tag>-arm64-tmp`），再用 manifest-tool 合并成 manifest list（做法与 [acr-images-sync-action](https://github.com/lpx0312/acr-images-sync-action) 一致）。**两个临时 tag 会保留在目标仓库**：多数仓库按 tag 删除时会连 manifest 一起删掉，而 manifest list 的子镜像正是靠它们保持被引用，删除会让目标镜像损坏；再次同步同一镜像时自动覆盖，只有失败时才会清理它们。源是单平台镜像或只含其中一个平台时，直接按单架构复制，不产生临时 tag。
 - 📋 **镜像来源**：支持「粘贴列表」和「浏览目录」（列出 repo/tag 勾选）两种方式；浏览目录仅对 **Harbor** 与 **通用 Registry** 类型的源仓库开放（Harbor 走 v2 API，通用走 `_catalog`），勾选结果自动带上源仓库地址生成完整引用。
 - 📊 **实时进度**：后台任务 + SSE 实时流，日志窗口逐行刷新。
 - 🔁 **手动重试**：失败或已取消的任务一键「重试」——只重新执行未成功的镜像，已成功的不再推送；原任务原地重置并记录重试次数，仓库已被删除时提前提示。
@@ -166,6 +166,7 @@ irs charts uploads --status failed               # 上传记录;任意命令可�
 | `ADMIN_PASSWORD` | `admin123` | 首次启动创建的默认管理员密码。`make up` 开发默认值为 `Admin@123`；docker compose 使用 `.env`（`.env.example` 为 `Admin@ChangeMe`） |
 | `ENCRYPT_KEY` | （空=明文） | 仓库密码加密主密钥。**生产建议设置**，否则仓库密码明文存储 |
 | `SKOPEO_BIN` | `skopeo` | skopeo 可执行文件路径 |
+| `MANIFEST_TOOL_BIN` | `manifest-tool` | manifest-tool 可执行文件路径（仅「AMD64+ARM64」架构模式合并 manifest list 时使用；缺失时仅该模式不可用） |
 | `TASK_CONCURRENCY` | `1` | 任务并发 worker 数（不同任务之间并发；单任务内的镜像始终串行。上限 8） |
 | `TASK_RETENTION_DAYS` | `30` | 已结束任务（含明细）保留天数，超期自动清理；`0` = 永久保留 |
 | `LOGIN_LOG_RETENTION_DAYS` | `180` | 登录日志保留天数；`0` = 永久保留 |
@@ -185,7 +186,7 @@ irs charts uploads --status failed               # 上传记录;任意命令可�
 
 - **后端**：Go 1.23 + Gin + GORM + glebarez/sqlite（modernc 纯 Go 驱动，免 CGO）+ golang-jwt + bcrypt
 - **前端**：Vue 3 + Vite + Element Plus + Pinia + Vue Router + axios
-- **镜像搬运**：skopeo（按任务架构选择 `--override-arch` 或 `copy --all`；默认加 `--preserve-digests`，目标为华为云 SWR 时不加）
+- **镜像搬运**：skopeo（按任务架构选择 `--override-arch` 或 `copy --all`；默认加 `--preserve-digests`，目标为华为云 SWR 时不加）+ manifest-tool（「AMD64+ARM64」架构模式合并 manifest list；在 Go 构建阶段用 `go install` 编出，两个构建源都走各自的 GOPROXY）
 - **打包**：多阶段 Dockerfile（node 构建前端 → go 编译 → alpine 运行），单二进制（前端 `go:embed`）
 
 > 构建源由 `ZONE` 参数切换:默认 `global`(registry.npmjs.org / proxy.golang.org / dl-cdn.alpinelinux.org 等公共源,任何环境含 GitHub Actions 可直接构建);内网机器请加 `--build-arg ZONE=cn`(走内网 Nexus `http://内网 Nexus` 的 npm/go 代理与基础镜像内置 apk 源;`make build` 已默认 `ZONE=cn`)。也可用 `--build-arg NPM_REGISTRY=... / GOPROXY=... / GOSUMDB=...` 单独覆盖(对 global 模式生效)。

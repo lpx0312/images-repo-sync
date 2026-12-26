@@ -60,7 +60,7 @@ irs registries list                  # 确认源/目标仓库 ID
 irs tasks create --source 2 --target 1 --mode flat --project datacenter-test-chart \
   --arch amd64 --refs registry.cn-hangzhou.aliyuncs.com/lpx03/xxx:tag --wait
 # --mode: flat(进项目扁平) / preserve_path(保留路径) / replace_host(仅换host,不进项目)
-# --arch: amd64 / arm64 / all;--wait 会实时打印每个镜像的结果,失败退出码 1
+# --arch: amd64(仅 AMD64) / arm64(仅 ARM64) / amd64arm64(只保留 AMD64+ARM64 两个平台) / all(所有架构,原样完整复制);--wait 会实时打印每个镜像的结果,失败退出码 1
 irs tasks list --size 5              # 历史任务
 ```
 

@@ -54,6 +54,13 @@ func main() {
 	} else {
 		log.Printf("[main] 警告: 未检测到 skopeo,镜像同步功能将不可用")
 	}
+	// 自检 manifest-tool:仅「AMD64+ARM64」架构模式用它合并 manifest list,缺失时其余功能不受影响。
+	// (manifest-tool --version 的输出自带名称,直接打印。)
+	if v := skopeo.ManifestToolVersion(probeCtx); v != "" {
+		log.Printf("[main] %s", v)
+	} else {
+		log.Printf("[main] 警告: 未检测到 manifest-tool,「AMD64+ARM64」架构模式将不可用")
+	}
 
 	// 准备前端嵌入 FS(仅当前端已构建,即存在 index.html 时挂载)。
 	var staticFS fs.FS

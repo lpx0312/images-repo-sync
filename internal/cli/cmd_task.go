@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"images-repo-sync/internal/skopeo"
 )
 
 // taskCommands 同步任务相关命令。
@@ -209,7 +211,7 @@ func cmdTasksCreate(a *App, args []string) error {
 	target := fs.Uint("target", 0, "目标仓库 ID")
 	mode := fs.String("mode", "", "同步模式: flat / preserve_path / replace_host")
 	project := fs.String("project", "", "目标 project(非 replace_host 模式必填,服务端强校验;无默认值)")
-	arch := fs.String("arch", "", "架构: amd64 / arm64 / all(默认 amd64)")
+	arch := fs.String("arch", "", "架构: amd64 / arm64 / amd64arm64 / all(默认取服务端设置的默认架构)")
 	var refsFlag refsValue
 	fs.Var(&refsFlag, "refs", "镜像列表,逗号分隔,可多次提供")
 	fs.String("refs-file", "", "镜像列表文件,每行一条,# 注释")
@@ -227,10 +229,8 @@ func cmdTasksCreate(a *App, args []string) error {
 	default:
 		return fmt.Errorf("--mode 无效: %s(可选 flat / preserve_path / replace_host)", *mode)
 	}
-	switch *arch {
-	case "", "amd64", "arm64", "all":
-	default:
-		return fmt.Errorf("--arch 无效: %s(可选 amd64 / arm64 / all)", *arch)
+	if *arch != "" && !skopeo.ValidArch(*arch) {
+		return fmt.Errorf("--arch 无效: %s(可选 %s)", *arch, skopeo.ArchHelp())
 	}
 	refs, err := collectRefs(fs, fs.Args())
 	if err != nil {

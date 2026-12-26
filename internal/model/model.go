@@ -98,7 +98,7 @@ type SyncTask struct {
 	TargetRegistryID uint           `json:"target_registry_id" gorm:"not null;index"`
 	Mode             string         `json:"mode" gorm:"type:varchar(20);not null"`
 	TargetProject    string         `json:"target_project" gorm:"type:varchar(255)"`
-	Arch             string         `json:"arch" gorm:"type:varchar(10);default:'amd64'"` // amd64 / arm64 / all
+	Arch             string         `json:"arch" gorm:"type:varchar(10);default:'amd64'"` // amd64 / arm64 / amd64arm64 / all(取值须 ≤ 10 字符)
 	Total            int            `json:"total" gorm:"default:0"`
 	Succeeded        int            `json:"succeeded" gorm:"default:0"`
 	Failed           int            `json:"failed" gorm:"default:0"`
@@ -205,5 +205,5 @@ func (SystemSetting) TableName() string { return "system_settings" }
 
 // 已知的系统配置键。
 const (
-	SettingKeyDefaultArch = "default_arch" // 默认同步架构: amd64 / arm64 / all
+	SettingKeyDefaultArch = "default_arch" // 默认同步架构: amd64 / arm64 / amd64arm64 / all
 )

@@ -405,7 +405,7 @@ function statusLabel(s) {
   return { pending: '待执行', running: '进行中', success: '成功', failed: '失败', canceled: '已取消' }[s] || s
 }
 function archLabel(a) {
-  return { amd64: '仅 AMD64', arm64: '仅 ARM64', all: '所有架构' }[a] || a || '仅 AMD64'
+  return { amd64: '仅 AMD64', arm64: '仅 ARM64', amd64arm64: 'AMD64+ARM64', all: '所有架构' }[a] || a || '仅 AMD64'
 }
 function modeLabel(m) {
   return { flat: '① 扁平', preserve_path: '② 保持路径', replace_host: '③ 换地址' }[m] || m

@@ -23,9 +23,10 @@ var settingDefaults = map[string]string{
 
 // validArchs 是合法的架构取值。
 var validArchs = map[string]bool{
-	skopeo.ArchAMD64: true,
-	skopeo.ArchARM64: true,
-	skopeo.ArchAll:   true,
+	skopeo.ArchAMD64:      true,
+	skopeo.ArchARM64:      true,
+	skopeo.ArchAMD64ARM64: true,
+	skopeo.ArchAll:        true,
 }
 
 // Get GET /api/settings
@@ -54,7 +55,7 @@ type updateRequest struct {
 
 // Update PUT /api/settings
 //
-// 更新系统配置。目前支持 default_arch(amd64/arm64/all)。
+// 更新系统配置。目前支持 default_arch(见 skopeo.ArchOptions)。
 func (h *SettingsHandler) Update(c *gin.Context) {
 	var req updateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -65,7 +66,7 @@ func (h *SettingsHandler) Update(c *gin.Context) {
 	updates := map[string]string{}
 	if req.DefaultArch != "" {
 		if !validArchs[req.DefaultArch] {
-			badReq(c, "默认架构无效,可选: amd64 / arm64 / all")
+			badReq(c, "默认架构无效,可选: "+skopeo.ArchHelp())
 			return
 		}
 		updates[model.SettingKeyDefaultArch] = req.DefaultArch
