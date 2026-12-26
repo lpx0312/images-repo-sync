@@ -58,6 +58,9 @@ RUN . /goenv.sh && go mod download
 # 注意:交叉编译时 go install 不允许设置 GOBIN(报 "cannot install cross-compiled binaries when
 # GOBIN is set"),产物落在 $GOPATH/bin(与构建机同架构)或 $GOPATH/bin/$GOOS_$GOARCH
 # (交叉编译),这里统一归拢到 /out。
+# 本阶段不要执行 /out 下的产物做校验(--version 之类):Go 阶段始终在构建机上原生执行,
+# 交叉编译出的二进制在没有 QEMU binfmt 的构建机上会报 "Exec format error"(Docker Desktop
+# 自带 QEMU,本地能跑过,是假阳性)。可执行性检查放在按目标架构构建的运行阶段。
 ARG MANIFEST_TOOL_VERSION=v2.2.1
 RUN . /goenv.sh && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     go install -ldflags "-X main.version=${MANIFEST_TOOL_VERSION}" \
@@ -65,7 +68,7 @@ RUN . /goenv.sh && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     bin="$(go env GOPATH)/bin" && mkdir -p /out && \
     if [ -f "$bin/manifest-tool" ]; then cp "$bin/manifest-tool" /out/manifest-tool; \
     else cp "$bin/linux_${TARGETARCH}/manifest-tool" /out/manifest-tool; fi && \
-    /out/manifest-tool --version
+    test -s /out/manifest-tool
 COPY . .
 # 用阶段 1 的前端产物覆盖占位目录,供 go:embed 打进二进制。
 COPY --from=web /web/dist ./web/dist
@@ -89,6 +92,9 @@ RUN case "${ZONE}" in \
 
 COPY --from=go /out/server /app/server
 COPY --from=go /out/manifest-tool /usr/local/bin/manifest-tool
+# 运行阶段按目标架构构建(arm64 的 apk add 同样在 QEMU 下执行),在这里确认 manifest-tool
+# 确实能在目标环境里运行。
+RUN manifest-tool --version
 
 # 数据目录(SQLite 落盘于此)。容器以默认用户运行,以便能写入任意 uid 拥有的挂载卷
 # (SQLite 文件 + skopeo 缓存;本工具为单容器部署,不对外提权,root 运行可接受)。
